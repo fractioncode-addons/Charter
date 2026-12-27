@@ -30,7 +30,7 @@ C.FIELDS = FIELDS
 local BY_CODE = {}
 for name, def in pairs(FIELDS) do BY_CODE[def.code] = name end
 
-local SCOPE_CHANNEL = { pub = "GUILD", off = "OFFICER", log = "OFFICER", chat = "GUILD", ochat = "OFFICER", ev = "GUILD" }
+local SCOPE_CHANNEL = { pub = "GUILD", off = "OFFICER", log = "OFFICER", chat = "GUILD", ochat = "OFFICER", ev = "GUILD", lt = "GUILD" }
 local F, R = C.SEP_FIELD, C.SEP_REC
 local LOG_SYNC_DAYS = 30
 local LOG_SYNC_MAX = 150
@@ -332,6 +332,11 @@ function C:OnMessage(body, channel, sender)
   -- raids from Raid-Helper (Events.lua)
   if scope == "ev" then
     self:OnEventMessage(kind, h, parts, senderRec)
+    return
+  end
+  -- raid loot from Baton (Events.lua)
+  if scope == "lt" then
+    self:OnLootMessage(kind, h, parts, senderRec)
     return
   end
 

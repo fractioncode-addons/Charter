@@ -195,7 +195,27 @@ manager for WoW Forever; Roster Forge — UI proof of concept).
 - Cohort (separate raid addon) is being folded into Charter later; its group
   optimiser / attendance ideas would build on this data.
 
+## Raid loot from Baton (0.3.12)
+- BatonDB.raids[id] (id "YYYY-MM-DD-instanceID", started, players[nameKey],
+  bosses, loot[] with player, itemID, itemName, quality, boss, time,
+  rollType MS/OS/DE, winRoll {choice, roll}, assigned, allPassed, test).
+  Baton has no addon comms (blocked in encounters), so Charter shares.
+- MatchNight: nearest raid with start -90 min..+5 h; team = most players
+  in that team's groups, "" if 2+ teams with 5+ each. ReadBaton keeps only
+  quality >= 2, last 14 days, not test nights; stores our copy unless a
+  better one (more awarded, then more items) came from someone else.
+- Wire scope "lt": L (raid id, night id, team, instance, started, updated,
+  awarded, by; items id, q, p, b, h, t, n) and R (ask for raid ids).
+  ShareLoot on READY+15 s, PLAYER_REGEN_ENABLED+5 s, ENCOUNTER_END+20 s,
+  PLAYER_ENTERING_WORLD+8 s; never in combat or IsEncounterInProgress.
+  Only sends our own copy when its signature changed (g.lootSent).
+  Accepts L from officers or anyone resolved to a player in that raid.
+
 ## Changes
+### 0.3.12
+- Loot view, Baton import and loot sync (Events.lua loot section,
+  UICalendar fillLoot/drawLootPoster, member card loot list).
+
 ### 0.3.11 (released 25 Dec 2026 with 0.3.10's changes)
 - Calendar tab (UICalendar.lua) and Events.lua; see "Raid calendar".
   Tab order: roster, professions, calendar, overview, log, settings.

@@ -27,6 +27,7 @@ synced between guildmates over the guild addon channel. Beta.
   unused since the 0.3.1 layout: chat always fills the Roster page's left side.)
 - `guilds[guildKey]`: members[guid], former[guid], log, baselined, lastScan,
   guildRec (shared guild settings, e.g. officerRanks), events, eventsGone,
+  eventLoot[raid id][Baton night id] (loot from Baton), lootSent,
   rhLinks (Raid-Helper user id -> member guid, this client only). Shared
   field `did` = a player's Discord user id (on their main).
 - `privateNotes[guid]` (never shared), `window` (position, height).
@@ -59,6 +60,8 @@ synced between guildmates over the guild addon channel. Beta.
 - No libraries for now.
 - Raids (Raid-Helper import) are only accepted from officers; one officer
   pastes, Charter syncs. Raid times are stored as epoch, shown in local time.
+- Raid loot comes from Baton's saved data (BatonDB); Charter only reads it
+  and never sends addon messages in combat or during an encounter.
 - When something about Forever's API is uncertain, add it to
   `/charter probe` and ask me to test rather than guessing.
 

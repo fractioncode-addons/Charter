@@ -1122,11 +1122,290 @@ function C:SortRaid(ev, team)
   pass()
 end
 
+-- Loot from Baton ------------------------------------------------------------------------
+-- Baton (the user's loot addon) logs every drop in its saved data, BatonDB.
+-- raids[id] = { id = "date-instanceID", instance, started, ended, test,
+--   players[nameKey] = { name, class }, bosses = { { name, time } },
+--   loot = { { player, itemID, itemName, quality, boss, time, rollType
+--   (MS/OS/DE), winRoll = { choice, roll }, assigned, allPassed } } }
+-- Baton itself never sends anything (addon messages are blocked during
+-- encounters on Forever). Charter matches each of those nights to a raid in
+-- the Raid Calendar and shares it, so everyone sees every team's loot.
+--
+-- Stored in guild data: eventLoot[raid id][night id] = { night, team,
+--   instance, started, by, updated, awarded, items = { item, ... } }
+-- item = { id, n (name), q, p (player), b (boss or ""), h (how: "MS 22",
+--   "OS 4", "MS (assigned)", "DE", "passed" or ""), t (seconds after the start) }
+-- Wire (scope "lt", GUILD):
+--   L: L, sender, "lt", raid id, night id, team, instance, started, updated,
+--      awarded, by   then one record per item: id, q, p, b, h, t, n
+--   R: R, sender, "lt", raid ids ("id,id,..") (asks for loot of these raids)
+
+local LOOT_MIN_Q = 2
+
+local function lootHow(l)
+  if l.allPassed then return "passed" end
+  if l.rollType == "DE" then return "DE" end
+  local w = l.winRoll
+  if w then
+    if w.roll then return (w.choice or "Roll") .. " " .. w.roll end
+    if w.choice then return w.choice end
+  end
+  return l.rollType or ""
+end
+
+function C:EventLoot(id)
+  local g = self:Guild()
+  if not g then return {} end
+  g.eventLoot = g.eventLoot or {}
+  if id then
+    g.eventLoot[id] = g.eventLoot[id] or {}
+    return g.eventLoot[id]
+  end
+  return g.eventLoot
+end
+
+-- Which raid in the calendar a Baton night belongs to (started from 90
+-- minutes before the raid's time to 5 hours after), and which team: the team
+-- most of its players are in ("" when it's the whole raid, e.g. a 40-man).
+function C:MatchNight(night)
+  local best, bestD
+  for _, ev in pairs(self:Events()) do
+    local d = (night.started or 0) - (ev.t or 0)
+    if d > -90 * 60 and d < 5 * 3600 and (not bestD or math.abs(d) < bestD) then
+      best, bestD = ev, math.abs(d)
+    end
+  end
+  if not best then return nil end
+  local byTeam, teams = {}, 0
+  for _, s in ipairs(best.slots) do
+    if s.st == "" and s.grp then
+      local rec = self:ResolveSignup(s)
+      local key = self.NameKey(rec and rec.name or C.SignupDisplayName(s))
+      if night.players and night.players[key] then
+        local t = s.team or ""
+        if not byTeam[t] then teams = teams + 1 end
+        byTeam[t] = (byTeam[t] or 0) + 1
+      end
+    end
+  end
+  local team, n, second = "", 0, 0
+  for t, c in pairs(byTeam) do
+    if c > n then team, n, second = t, c, n elseif c > second then second = c end
+  end
+  if n == 0 then return best, "" end
+  -- several teams with plenty of players each: the whole raid
+  if teams > 1 and second >= 5 then team = "" end
+  return best, team
+end
+
+-- Our own Baton nights -> raid loot (local only). Returns a list of
+-- { ev, rec } that changed since we last sent them.
+local function lootSig(rec)
+  return #rec.items .. ":" .. (rec.awarded or 0) .. ":" .. ((rec.items[#rec.items] or {}).t or 0)
+end
+
+function C:ReadBaton()
+  local db = _G.BatonDB
+  local g = self:Guild()
+  if type(db) ~= "table" or type(db.raids) ~= "table" or not g then return {} end
+  g.lootSent = g.lootSent or {}
+  local me = g.members[UnitGUID("player") or ""]
+  local changed = {}
+  local cutoff = self.Now() - 14 * 86400
+  for nightId, night in pairs(db.raids) do
+    if type(night) == "table" and not night.test and (night.started or 0) > cutoff and type(night.loot) == "table" then
+      local ev, team = self:MatchNight(night)
+      if ev then
+        local items, awarded = {}, 0
+        for _, l in ipairs(night.loot) do
+          if (l.quality or 0) >= LOOT_MIN_Q and l.itemID then
+            local how = lootHow(l)
+            if l.rollType or l.winRoll or l.awarded then awarded = awarded + 1 end
+            items[#items + 1] = {
+              id = l.itemID, n = C.Clean(l.itemName or "", 50), q = l.quality, p = C.Clean(l.player or "?", 40), b = C.Clean(l.boss or "", 40),
+              h = C.Clean(how, 20), t = math.max(0, (l.time or 0) - (night.started or 0)),
+            }
+          end
+        end
+        local rec = {
+          night = nightId, team = team, instance = C.Clean(night.instance or "Raid", 40), started = night.started,
+          by = me and me.name or UnitName("player"), updated = self.Now(), awarded = awarded, items = items,
+        }
+        local store = self:EventLoot(ev.id)
+        local cur = store[nightId]
+        -- keep a better copy we got from someone else (the loot master's)
+        if not cur or cur.by == rec.by or (rec.awarded > (cur.awarded or 0)) or
+          (rec.awarded == (cur.awarded or 0) and #rec.items > #cur.items) then
+          store[nightId] = rec
+        end
+        local key = ev.id .. "/" .. nightId
+        local sig = lootSig(rec)
+        -- only send our own copy
+        if #items > 0 and store[nightId] == rec and g.lootSent[key] ~= sig then
+          changed[#changed + 1] = { ev = ev, rec = rec, key = key, sig = sig }
+        end
+      end
+    end
+  end
+  return changed
+end
+
+local lootLastSent = {}   -- ["raid/night"] = GetTime()
+
+function C:SendLoot(evId, rec)
+  local c = C.Clean
+  local body = table.concat({ "L", C.ShortGuid(UnitGUID("player")), "lt", evId, rec.night, c(rec.team, 30),
+    c(rec.instance, 40), tostring(rec.started or 0), tostring(rec.updated or 0), tostring(rec.awarded or 0), c(rec.by, 40) }, F)
+  for _, it in ipairs(rec.items) do
+    body = body .. R .. table.concat({ tostring(it.id), tostring(it.q), c(it.p, 40), c(it.b, 40), c(it.h, 20), tostring(it.t), c(it.n, 50) }, F)
+  end
+  lootLastSent[evId .. "/" .. rec.night] = GetTime()
+  self:Send(body, "GUILD")
+end
+
+local function canTalk()
+  if InCombatLockdown and InCombatLockdown() then return false end
+  if IsEncounterInProgress and IsEncounterInProgress() then return false end
+  return true
+end
+
+-- Read Baton, show it, and send what changed (out of combat, not mid-boss).
+function C:ShareLoot()
+  local g = self:Guild()
+  if not g then return end
+  local changed = self:ReadBaton()
+  if #changed > 0 then self:Fire("EVENTS_UPDATED") end
+  if not canTalk() or not self.db.settings.syncEnabled then return end
+  for _, ch in ipairs(changed) do
+    self:SendLoot(ch.ev.id, ch.rec)
+    g.lootSent[ch.key] = ch.sig
+  end
+end
+
+-- someone who was in the raid (any team), or an officer
+local function mayReport(ev, senderRec)
+  if C:RankIsOfficer(senderRec.rankIndex) then return true end
+  if not ev then return false end
+  local p = C:PlayerOf(senderRec)
+  for _, s in ipairs(ev.slots) do
+    local rec = C:ResolveSignup(s)
+    if rec and C:PlayerOf(rec) == p then return true end
+  end
+  return false
+end
+
+local pendingR = {}
+
+function C:OnLootMessage(kind, h, parts, senderRec)
+  local g = self:Guild()
+  if not g then return end
+  if kind == "R" then
+    -- answer with loot we have for those raids, unless someone else does first
+    local key = h[2] or ""
+    if pendingR[key] then return end
+    pendingR[key] = true
+    local asked = {}
+    for id in (h[4] or ""):gmatch("[^,]+") do asked[id] = true end
+    C_Timer.After(3 + math.random() * 6, function()
+      pendingR[key] = nil
+      if not canTalk() then return end
+      for evId in pairs(asked) do
+        for _, rec in pairs(self:EventLoot(evId)) do
+          local k = evId .. "/" .. rec.night
+          if #rec.items > 0 and not (lootLastSent[k] and GetTime() - lootLastSent[k] < 60) then
+            self:SendLoot(evId, rec)
+          end
+        end
+      end
+    end)
+    return
+  end
+  if kind ~= "L" then return end
+  local evId, nightId = h[4], h[5]
+  if not evId or not nightId or nightId == "" then return end
+  local ev = self:Events()[evId]
+  if not mayReport(ev, senderRec) then
+    self:Debug("Ignored raid loot from " .. self.DisplayName(senderRec.name) .. ": not in that raid.")
+    return
+  end
+  lootLastSent[evId .. "/" .. nightId] = GetTime()   -- someone sent it: don't answer with ours
+  local rec = {
+    night = nightId, team = h[6] or "", instance = h[7] or "Raid", started = tonumber(h[8]) or 0,
+    updated = tonumber(h[9]) or 0, awarded = tonumber(h[10]) or 0, by = h[11] or "", items = {},
+  }
+  for i = 2, #parts do
+    local r = self.Split(parts[i], F)
+    local id = tonumber(r[1] or "")
+    if id then
+      rec.items[#rec.items + 1] = { id = id, q = tonumber(r[2] or "") or 2, p = r[3] or "?", b = r[4] or "", h = r[5] or "",
+        t = tonumber(r[6] or "") or 0, n = r[7] or "" }
+    end
+  end
+  local store = self:EventLoot(evId)
+  local cur = store[nightId]
+  -- the copy with the most awards (the loot master's) wins, then the most
+  -- items, then the newest
+  local better = not cur or rec.awarded > (cur.awarded or 0)
+    or (rec.awarded == (cur.awarded or 0) and #rec.items > #cur.items)
+    or (rec.awarded == (cur.awarded or 0) and #rec.items == #cur.items and rec.updated > (cur.updated or 0))
+  if not better then return end
+  store[nightId] = rec
+  self:Fire("EVENTS_UPDATED")
+end
+
+function C:RequestLoot()
+  local ids = {}
+  local up, past = self:SortedEvents()
+  for _, list in ipairs({ up, past }) do
+    for _, ev in ipairs(list) do
+      if (ev.t or 0) < self.Now() + 3600 then ids[#ids + 1] = ev.id end
+    end
+  end
+  if #ids == 0 then return end
+  self:Send(table.concat({ "R", C.ShortGuid(UnitGUID("player")), "lt", table.concat(ids, ",") }, F), "GUILD")
+end
+
+-- Everything one member won in the last 14 days, newest first:
+-- { { item, rec (night), ev }, ... }
+function C:LootWonBy(rec)
+  local out = {}
+  if not rec then return out end
+  local p = self:PlayerOf(rec)
+  for evId, nights in pairs(self:EventLoot()) do
+    local ev = self:Events()[evId]
+    for _, night in pairs(nights) do
+      for _, it in ipairs(night.items) do
+        if it.h ~= "DE" and it.h ~= "passed" then
+          local who = self:FindByName(it.p)
+          if who and self:PlayerOf(who) == p then out[#out + 1] = { item = it, night = night, ev = ev } end
+        end
+      end
+    end
+  end
+  table.sort(out, function(a, b) return (a.night.started + a.item.t) > (b.night.started + b.item.t) end)
+  return out
+end
+
+-- Baton writes as the raid goes; pick it up out of combat, and now and then.
+C:On("PLAYER_REGEN_ENABLED", function() C_Timer.After(5, function() C:ShareLoot() end) end)
+C:On("ENCOUNTER_END", function() C_Timer.After(20, function() C:ShareLoot() end) end)
+C:On("PLAYER_ENTERING_WORLD", function() C_Timer.After(8, function() C:ShareLoot() end) end)
+
 -- Start-up ------------------------------------------------------------------------------
 
 C:Listen("READY", function()
   prune()
+  -- loot for raids that are gone
+  local g = C:Guild()
+  if g and g.eventLoot then
+    for id in pairs(g.eventLoot) do
+      if not g.events[id] then g.eventLoot[id] = nil end
+    end
+  end
   C_Timer.After(20, function() C:RequestEvents() end)
+  C_Timer.After(15, function() C:ShareLoot() end)
+  C_Timer.After(40, function() C:RequestLoot() end)
   -- a reminder when you're in a raid in the next 12 hours
   C_Timer.After(30, function()
     local up = C:SortedEvents()

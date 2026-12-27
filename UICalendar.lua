@@ -14,7 +14,7 @@ local GROUP_W_MIN = 132
 local GOLD, MUTED, GOOD = "|cffe0b252", "|cff8d93a0", "|cff7fd18b"
 
 local page
-local state = { selected = nil, missing = false, tab = {} }   -- tab[raid id] = team name or "\1all"
+local state = { selected = nil, missing = false, tab = {}, view = {}, lootQ = 3 }   -- tab[raid id] = team name or "\1all"
 local rows, lines = {}, {}
 
 -- Date and time picker --------------------------------------------------------------------
@@ -1084,7 +1084,9 @@ local function teamRoles(ev, teamName, plain)
   return rl, tanks, heals
 end
 
+local hideLoot
 local function fillGroups(ev)
+  if hideLoot then hideLoot() end
   local d = page.detail
   local officer = C:IAmOfficer()
   local width = d.scroll:GetWidth()
@@ -1320,6 +1322,245 @@ local function fillGroups(ev)
   d.child:SetHeight(math.max(10, y))
 end
 
+-- Loot view (from Baton) --------------------------------------------------------------------
+-- A card per raid night: each boss with its drops (icon, item in its
+-- quality colour, the winner in class colour and how they won it).
+
+local QUALITY_HEX = { [2] = "ff1eff00", [3] = "ff0070dd", [4] = "ffa335ee", [5] = "ffff8000", [6] = "ffe6cc80" }
+local lootRows, lootHeads = {}, {}
+local LOOT_ROW_H, LOOT_HEAD_H, LOOT_COL_MIN = 36, 24, 290
+
+local function qualityHex(q)
+  local c = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[q]
+  if c and c.hex then return (c.hex:gsub("^|c", "")) end
+  return QUALITY_HEX[q] or "ffffffff"
+end
+
+local function itemIcon(id)
+  return (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(id)) or (GetItemIcon and GetItemIcon(id))
+    or "Interface\\Icons\\INV_Misc_QuestionMark"
+end
+
+local function itemLink(id)
+  local info = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  local _, link = info(id)
+  return link
+end
+
+-- "MS 22" -> "MS 22", "DE" -> "disenchanted", "passed" -> "everyone passed"
+local function howText(h)
+  if h == "DE" then return "disenchanted" end
+  if h == "passed" then return "everyone passed" end
+  return h or ""
+end
+
+local function winnerName(name)
+  local rec = C:FindByName(name or "")
+  local cls = rec and rec.class
+  return "|c" .. (cls and C.ClassHex(cls) or "ffc9ccd3") .. C.DisplayName(rec and rec.name or name or "?") .. "|r"
+end
+
+-- A night's items grouped by boss (in kill order, trash last), filtered.
+function C.LootBlocks(night, minQ)
+  local blocks, byBoss = {}, {}
+  for _, it in ipairs(night.items) do
+    if (it.q or 0) >= minQ then
+      local b = (it.b ~= "" and it.b) or "Trash"
+      if not byBoss[b] then
+        byBoss[b] = { name = b, items = {}, t = it.t }
+        blocks[#blocks + 1] = byBoss[b]
+      end
+      table.insert(byBoss[b].items, it)
+    end
+  end
+  table.sort(blocks, function(a, b)
+    if (a.name == "Trash") ~= (b.name == "Trash") then return b.name == "Trash" end
+    return (a.t or 0) < (b.t or 0)
+  end)
+  return blocks
+end
+
+-- The nights to show for a raid on the tab you're on, in start order.
+function C.LootNights(ev, tab)
+  local out = {}
+  for _, night in pairs(C:EventLoot(ev.id)) do
+    if not tab or tab == ALL or night.team == "" or night.team == tab then out[#out + 1] = night end
+  end
+  table.sort(out, function(a, b) return (a.started or 0) < (b.started or 0) end)
+  return out
+end
+
+local function lootRow(i)
+  local r = lootRows[i]
+  if r then return r end
+  r = CreateFrame("Button", nil, page.detail.child)
+  r:SetHeight(LOOT_ROW_H - 4)
+  r:SetFrameLevel(page.detail.child:GetFrameLevel() + 5)
+  r.hl = r:CreateTexture(nil, "BACKGROUND")
+  r.hl:SetAllPoints()
+  r.hl:SetColorTexture(col.hover[1], col.hover[2], col.hover[3], 1)
+  r.hl:Hide()
+  r.icon = r:CreateTexture(nil, "ARTWORK")
+  r.icon:SetSize(26, 26)
+  r.icon:SetPoint("LEFT", 4, 0)
+  r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+  r.name = UI.Text(r, 12)
+  r.name:SetPoint("TOPLEFT", 38, -2)
+  r.name:SetPoint("RIGHT", -4, 0)
+  r.name:SetJustifyH("LEFT")
+  r.name:SetWordWrap(false)
+  r.sub = UI.Text(r, 11, col.muted)
+  r.sub:SetPoint("BOTTOMLEFT", 38, 2)
+  r.sub:SetPoint("RIGHT", -4, 0)
+  r.sub:SetJustifyH("LEFT")
+  r.sub:SetWordWrap(false)
+  r:SetScript("OnEnter", function(self)
+    self.hl:Show()
+    if not self.item then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    local ok = pcall(GameTooltip.SetItemByID, GameTooltip, self.item.id)
+    if not ok then GameTooltip:AddLine(self.item.n ~= "" and self.item.n or ("Item " .. self.item.id), 1, 1, 1) end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Shift-click to link it in chat.", 0.55, 0.58, 0.63)
+    GameTooltip:Show()
+  end)
+  r:SetScript("OnLeave", function(self) self.hl:Hide() GameTooltip:Hide() end)
+  r:SetScript("OnClick", function(self)
+    if not (self.item and IsShiftKeyDown()) then return end
+    local link = itemLink(self.item.id)
+    if not link then return end
+    local insert = (ChatFrameUtil and ChatFrameUtil.InsertLink) or ChatEdit_InsertLink
+    if insert then insert(link) end
+  end)
+  lootRows[i] = r
+  return r
+end
+
+local function lootHead(i)
+  local t = lootHeads[i]
+  if not t then
+    t = UI.Text(page.detail.child, 12, col.gold)
+    t:SetJustifyH("LEFT")
+    t:SetWordWrap(false)
+    lootHeads[i] = t
+  end
+  return t
+end
+
+local function fillLoot(ev)
+  local d = page.detail
+  local width = d.scroll:GetWidth()
+  if not width or width < 100 then width = 560 end
+  d.child:SetWidth(width)
+  -- the groups view's parts
+  for _, l in ipairs(lines) do l:Hide() end
+  for _, z in ipairs(zones) do z:Hide() end
+  if d.lead then d.lead:Hide() end
+
+  local PAD = 12
+  local cardW = width - 4
+  local inner = cardW - PAD * 2
+  local perRow = math.max(1, math.floor(inner / LOOT_COL_MIN))
+  local colW = math.floor(inner / perRow)
+  local y, nc, nr, nh = 0, 0, 0, 0
+  local nights = C.LootNights(ev, state.tab[ev.id])
+
+  if #nights == 0 then
+    nc = 1
+    local c = card(1)
+    c:ClearAllPoints()
+    c:SetPoint("TOPLEFT", 0, 0)
+    c:SetWidth(cardW)
+    c.title:SetText("No loot yet")
+    c.sub:SetText("")
+    for _, x in ipairs(c.labels) do x:Hide() end
+    for _, x in ipairs(c.cells) do x:Hide() end
+    c.rule:Hide()
+    local v = c.values[1]
+    v:ClearAllPoints()
+    v:SetPoint("TOPLEFT", PAD, -36)
+    v:SetWidth(inner)
+    v:SetText(MUTED .. "Loot shows here after the raid, from anyone in it running Baton and Charter.|r")
+    v:Show()
+    c.values[2]:Hide()
+    c:SetHeight(64)
+    c:Show()
+    y = 76
+  end
+
+  for _, night in ipairs(nights) do
+    nc = nc + 1
+    local c = card(nc)
+    c:ClearAllPoints()
+    c:SetPoint("TOPLEFT", 0, -y)
+    c:SetWidth(cardW)
+    for _, x in ipairs(c.labels) do x:Hide() end
+    for _, x in ipairs(c.values) do x:Hide() end
+    for _, x in ipairs(c.cells) do x:Hide() end
+    c.rule:Hide()
+    local blocks = C.LootBlocks(night, state.lootQ)
+    local shown = 0
+    for _, b in ipairs(blocks) do shown = shown + #b.items end
+    c.title:SetText(night.instance .. ((night.team ~= "") and (MUTED .. "  ·  " .. night.team .. "|r") or ""))
+    c.sub:SetText(date("%a %d %b, ", night.started) .. C.TimeOfDay(night.started) .. "  ·  " .. shown .. " item" .. (shown == 1 and "" or "s")
+      .. ((night.by and night.by ~= "") and ("  ·  from " .. C.DisplayName(night.by)) or ""))
+    -- boss blocks into the shortest column
+    local top = y + 36
+    local colH = {}
+    for k = 1, perRow do colH[k] = 0 end
+    for _, b in ipairs(blocks) do
+      local k = 1
+      for j = 2, perRow do if colH[j] < colH[k] then k = j end end
+      local bx = PAD + (k - 1) * colW
+      local by = top + colH[k]
+      nh = nh + 1
+      local hd = lootHead(nh)
+      hd:ClearAllPoints()
+      hd:SetPoint("TOPLEFT", bx + 4, -by)
+      hd:SetWidth(colW - 12)
+      hd:SetText(b.name .. (b.name ~= "Trash" and (MUTED .. "  " .. date("%H:%M", night.started + (b.t or 0)) .. "|r") or ""))
+      hd:Show()
+      for i, it in ipairs(b.items) do
+        nr = nr + 1
+        local r = lootRow(nr)
+        r.item = it
+        r:ClearAllPoints()
+        r:SetPoint("TOPLEFT", bx, -(by + LOOT_HEAD_H + (i - 1) * LOOT_ROW_H))
+        r:SetWidth(colW - 8)
+        r.icon:SetTexture(itemIcon(it.id))
+        r.name:SetText("|c" .. qualityHex(it.q) .. ((it.n ~= "" and it.n) or ("Item " .. it.id)) .. "|r")
+        local how = howText(it.h)
+        r.sub:SetText(it.h == "passed" and how or (winnerName(it.p) .. (how ~= "" and (MUTED .. "  ·  " .. how .. "|r") or "")))
+        r:Show()
+      end
+      colH[k] = colH[k] + LOOT_HEAD_H + #b.items * LOOT_ROW_H + 10
+    end
+    local tallest = 0
+    for k = 1, perRow do tallest = math.max(tallest, colH[k]) end
+    if #blocks == 0 then
+      nh = nh + 1
+      local hd = lootHead(nh)
+      hd:ClearAllPoints()
+      hd:SetPoint("TOPLEFT", PAD + 4, -top)
+      hd:SetText(MUTED .. "Nothing at this quality. Try Rare+ or All.|r")
+      hd:Show()
+      tallest = 24
+    end
+    c:SetHeight(36 + tallest + 6)
+    c:Show()
+    y = y + 36 + tallest + 6 + 14
+  end
+  for i = nr + 1, #lootRows do lootRows[i]:Hide() end
+  for i = nh + 1, #lootHeads do lootHeads[i]:Hide() end
+  for i = nc + 1, #cards do cards[i]:Hide() end
+  d.child:SetHeight(math.max(10, y))
+end
+
+function hideLoot()
+  for _, r in ipairs(lootRows) do r:Hide() end
+  for _, t in ipairs(lootHeads) do t:Hide() end
+end
+
 -- Raid poster (a screenshot for Discord) ----------------------------------------------------
 -- A full-screen view of the raid with nothing else on screen, then the game's
 -- own screenshot. Addons can't make image files; the game saves this one in
@@ -1542,10 +1783,89 @@ local function drawPoster(ev)
   card:SetScale(sc)
 end
 
+-- The loot version: each night (on the tab you're on) with its bosses and drops.
+local function drawLootPoster(ev)
+  pool.nt, pool.ni = 0, 0
+  local card = poster.card
+  local P = 28
+  local W = 1400
+  local y = P
+  local tabNow = state.tab[ev.id]
+  local title = ptext(26, col.gold)
+  title:SetPoint("TOPLEFT", P, -y)
+  title:SetText((ev.title ~= "" and ev.title or "Raid") .. "  ·  Loot" .. ((tabNow and tabNow ~= ALL) and ("  ·  " .. tabNow) or ""))
+  local guild = ptext(13, col.muted)
+  guild:SetPoint("TOPRIGHT", -P, -(y + 4))
+  guild:SetJustifyH("RIGHT")
+  guild:SetText(((C:GuildKey() or ""):gsub("@.*$", "")))
+  y = y + 34
+  local when = ptext(15, col.soft)
+  when:SetPoint("TOPLEFT", P, -y)
+  when:SetText(C.EventWhen(ev.t, true) .. " (" .. utcOffset() .. ")")
+  y = y + 36
+
+  local COLS, ROW, HEAD = 4, 34, 24
+  local colW = math.floor((W - 2 * P) / COLS)
+  for _, night in ipairs(C.LootNights(ev, tabNow)) do
+    local blocks = C.LootBlocks(night, state.lootQ)
+    if #blocks > 0 then
+      local hd = ptext(18, col.text)
+      hd:SetPoint("TOPLEFT", P, -y)
+      local n = 0
+      for _, b in ipairs(blocks) do n = n + #b.items end
+      hd:SetText(night.instance .. ((night.team ~= "") and (MUTED .. "  ·  " .. night.team .. "|r") or "")
+        .. MUTED .. "  ·  " .. n .. " items|r")
+      y = y + 32
+      local colH = {}
+      for k = 1, COLS do colH[k] = 0 end
+      for _, b in ipairs(blocks) do
+        local k = 1
+        for j = 2, COLS do if colH[j] < colH[k] then k = j end end
+        local bx, by = P + (k - 1) * colW, y + colH[k]
+        local bh = ptext(13, col.gold)
+        bh:SetPoint("TOPLEFT", bx, -by)
+        bh:SetWidth(colW - 16)
+        bh:SetText(b.name)
+        for i, it in ipairs(b.items) do
+          local ry = by + HEAD + (i - 1) * ROW
+          local ic = picon()
+          ic:SetSize(26, 26)
+          ic:SetPoint("TOPLEFT", bx, -(ry + 2))
+          ic:SetTexture(itemIcon(it.id))
+          ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+          local nm = ptext(13, col.text)
+          nm:SetPoint("TOPLEFT", bx + 34, -ry)
+          nm:SetWidth(colW - 50)
+          nm:SetText("|c" .. qualityHex(it.q) .. ((it.n ~= "" and it.n) or ("Item " .. it.id)) .. "|r")
+          local sub = ptext(12, col.muted)
+          sub:SetPoint("TOPLEFT", bx + 34, -(ry + 16))
+          sub:SetWidth(colW - 50)
+          local how = howText(it.h)
+          sub:SetText(it.h == "passed" and how or (winnerName(it.p) .. (how ~= "" and (MUTED .. "  ·  " .. how .. "|r") or "")))
+        end
+        colH[k] = colH[k] + HEAD + #b.items * ROW + 12
+      end
+      local tallest = 0
+      for k = 1, COLS do tallest = math.max(tallest, colH[k]) end
+      y = y + tallest + 18
+    end
+  end
+
+  local foot = ptext(11, col.muted)
+  foot:SetPoint("TOPRIGHT", -P, -(y + 6))
+  foot:SetJustifyH("RIGHT")
+  foot:SetText("Made with Charter · loot from Baton")
+  y = y + 24 + P
+  for i = pool.nt + 1, #pool.texts do pool.texts[i]:Hide() end
+  for i = pool.ni + 1, #pool.icons do pool.icons[i]:Hide() end
+  card:SetSize(W, y)
+  card:SetScale(math.min(UIParent:GetWidth() * 0.96 / W, UIParent:GetHeight() * 0.92 / y, 2))
+end
+
 -- auto: take the screenshot straight away; otherwise just show the view.
 function C:ShowRaidPoster(ev, auto)
   if not poster then buildPoster() end
-  local ok, err = pcall(drawPoster, ev)
+  local ok, err = pcall(state.view[ev.id] == "loot" and drawLootPoster or drawPoster, ev)
   if not ok then
     C:ReportError("the raid screenshot", err)
     return
@@ -1602,7 +1922,12 @@ function C:RefreshCalendarPage()
   d.invite:ClearAllPoints()
   d.invite:SetPoint("RIGHT", d.discord, "LEFT", -6, 0)
   d.invite:SetShown(ev ~= nil)
-  if not ev then d.missing:Hide() end
+  if not ev then
+    d.missing:Hide()
+    for _, b in ipairs(d.views or {}) do b:Hide() end
+    for _, b in ipairs(d.lootQ or {}) do b:Hide() end
+    if hideLoot then hideLoot() end
+  end
   d.empty:SetShown(ev == nil)
   if not ev then
     d.empty:SetText("Raids from Raid-Helper show here with their teams and groups.")
@@ -1727,12 +2052,55 @@ function C:RefreshCalendarPage()
       prev = b
     end
     for i = #names + 1, #teamTabs do teamTabs[i]:Hide() end
-    d.scroll:SetPoint("TOPLEFT", 10, -120)
   else
     for _, b in ipairs(teamTabs) do b:Hide() end
-    d.scroll:SetPoint("TOPLEFT", 10, -90)
   end
-  fillGroups(ev)
+  d.scroll:SetPoint("TOPLEFT", 10, -120)
+
+  -- Groups | Loot, and the loot's quality filter
+  local nLoot = 0
+  for _, night in pairs(C:EventLoot(ev.id)) do nLoot = nLoot + #night.items end
+  local view = state.view[ev.id]
+  if not view then
+    -- after the raid, open on the loot
+    view = (nLoot > 0 and (ev.t or 0) + 3 * 3600 < C.Now()) and "loot" or "groups"
+    state.view[ev.id] = view
+  end
+  if not d.views then
+    d.views = {}
+    for i, key in ipairs({ "groups", "loot" }) do
+      local b = UI.Button(d, "", 70, 24, "chip")
+      b.key = key
+      b:SetScript("OnClick", function(self)
+        state.view[current.id] = self.key
+        C:RefreshCalendarPage()
+        d.scroll:SetVerticalScroll(0)
+      end)
+      d.views[i] = b
+    end
+    d.views[2]:SetPoint("TOPRIGHT", -14, -88)
+    d.views[1]:SetPoint("RIGHT", d.views[2], "LEFT", -6, 0)
+    d.lootQ = {}
+    for i, q in ipairs({ { 4, "Epic+" }, { 3, "Rare+" }, { 2, "All" } }) do
+      local b = UI.Button(d, q[2], 56, 24, "chip")
+      b.q = q[1]
+      b:SetScript("OnClick", function(self)
+        state.lootQ = self.q
+        C:RefreshCalendarPage()
+      end)
+      d.lootQ[i] = b
+    end
+    d.lootQ[3]:SetPoint("RIGHT", d.views[1], "LEFT", -16, 0)
+    d.lootQ[2]:SetPoint("RIGHT", d.lootQ[3], "LEFT", -4, 0)
+    d.lootQ[1]:SetPoint("RIGHT", d.lootQ[2], "LEFT", -4, 0)
+  end
+  d.views[1].text:SetText("Groups")
+  d.views[2].text:SetText("Loot" .. (nLoot > 0 and (MUTED .. "  " .. nLoot .. "|r") or ""))
+  d.views[2]:SetWidth(math.ceil(d.views[2].text:GetStringWidth()) + 26)
+  d.views[2].tip = "What dropped and who won it, from Baton (anyone in the raid running Baton and Charter shares it)."
+  for _, b in ipairs(d.views) do UI.SetActive(b, b.key == view) b:Show() end
+  for _, b in ipairs(d.lootQ) do UI.SetActive(b, b.q == state.lootQ) b:SetShown(view == "loot") end
+  if view == "loot" then fillLoot(ev) else fillGroups(ev) end
 end
 
 C:RegisterPage("calendar", build, function() C:RefreshCalendarPage() end)

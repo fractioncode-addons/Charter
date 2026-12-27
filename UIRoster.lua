@@ -546,6 +546,25 @@ local function detailsText(rec)
     end
   end
 
+  -- loot they won (from Baton, through the Raid Calendar)
+  if C.LootWonBy then
+    local won = {}
+    for _, w in ipairs(C:LootWonBy(rec)) do
+      if (w.item.q or 0) >= 3 then won[#won + 1] = w end
+    end
+    if #won > 0 then
+      section(lines, "LOOT · LAST 14 DAYS · " .. #won)
+      local hex = { [3] = "ff0070dd", [4] = "ffa335ee", [5] = "ffff8000" }
+      for i = 1, math.min(6, #won) do
+        local w = won[i]
+        local it = w.item
+        table.insert(lines, "|c" .. (hex[it.q] or "ffffffff") .. ((it.n ~= "" and it.n) or ("Item " .. it.id)) .. "|r" .. MUTED .. "  "
+          .. w.night.instance .. " · " .. date("%d %b", w.night.started) .. ((it.h ~= "") and (" · " .. it.h) or "") .. "|r")
+      end
+      if #won > 6 then table.insert(lines, MUTED .. "and " .. (#won - 6) .. " more in the Raid Calendar|r") end
+    end
+  end
+
   if main then
     section(lines, "SAME PLAYER")
     table.insert(lines, charLine(main, " (main)"))
