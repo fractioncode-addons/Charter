@@ -214,6 +214,10 @@ manager for WoW Forever; Roster Forge — UI proof of concept).
   Accepts L from officers or anyone resolved to a player in that raid.
 
 ## Changes
+### 0.3.13
+- Forever finding (guild feedback): Battle Shout and Leader of the Pack are
+  raid-wide; totems are still per group. GROUP_BUFFS vs RAID_BUFFS.
+
 ### 0.3.12
 - Loot view, Baton import and loot sync (Events.lua loot section,
   UICalendar fillLoot/drawLootPoster, member card loot list).

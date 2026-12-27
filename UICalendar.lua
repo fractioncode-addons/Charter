@@ -633,16 +633,20 @@ local current        -- the raid on screen
 local drag           -- { slot, line } while an officer drags someone
 local ghost
 
-local BUFFS = {
+-- Only totems stay in the group on Forever; Battle Shout and Leader of the
+-- Pack reach the whole raid, so those are checked per team.
+local GROUP_BUFFS = {
   { class = "SHAMAN",  icon = "Spell_Nature_Windfury",            label = "Totems (Shaman)" },
-  { class = "WARRIOR", icon = "Ability_Warrior_BattleShout",      label = "Battle Shout (Warrior)" },
-  { class = "DRUID",   icon = "Spell_Nature_UnyeildingStamina",   label = "Leader of the Pack (Feral Druid)", spec = { feral = true, guardian = true } },
+}
+local RAID_BUFFS = {
+  { class = "WARRIOR", icon = "Ability_Warrior_BattleShout",      label = "Battle Shout", who = "Warrior" },
+  { class = "DRUID",   icon = "Spell_Nature_UnyeildingStamina",   label = "Leader of the Pack", who = "Feral Druid", spec = { feral = true, guardian = true } },
 }
 
--- Which group buffs a set of players brings: list of { def, present }
-local function groupBuffs(slots)
+-- Which buffs a set of players brings: list of { def, present }
+local function groupBuffs(slots, list)
   local out = {}
-  for _, b in ipairs(BUFFS) do
+  for _, b in ipairs(list or GROUP_BUFFS) do
     local has = false
     for _, s in ipairs(slots) do
       local rec = C:ResolveSignup(s)
@@ -1029,12 +1033,12 @@ local function card(i)
   c.sub:SetPoint("TOPRIGHT", -12, -11)
   c.sub:SetJustifyH("RIGHT")
   c.labels, c.values, c.cells = {}, {}, {}
-  for k = 1, 3 do
+  for k = 1, 4 do
     local h = UI.Text(c, 10, col.muted)
     h:SetJustifyH("LEFT")
     c.labels[k] = h
   end
-  for k = 1, 2 do
+  for k = 1, 3 do
     local v = UI.Text(c, 12, col.text)
     v:SetJustifyH("LEFT")
     v:SetWordWrap(false)
@@ -1214,7 +1218,30 @@ local function fillGroups(ev)
           cell:Show()
         end
         for i = #list + 1, #c.cells do c.cells[i]:Hide() end
-        cy = hy + math.ceil(#list / cellsPerRow) * ROW + 6
+        cy = hy + math.ceil(#list / cellsPerRow) * ROW
+        -- raid-wide buffs this team brings
+        local teamSlots = {}
+        for _, zd in ipairs(sec.zones) do
+          for _, sl in ipairs(zd.slots) do teamSlots[#teamSlots + 1] = sl end
+        end
+        local bits = {}
+        for _, b in ipairs(groupBuffs(teamSlots, RAID_BUFFS)) do
+          local icon = "|TInterface\\Icons\\" .. b.def.icon .. ":14:14:0:0:64:64:5:59:5:59|t "
+          bits[#bits + 1] = b.present and (icon .. GOOD .. b.def.label .. "|r")
+            or (MUTED .. "No " .. b.def.label .. " (needs a " .. b.def.who .. ")|r")
+        end
+        local bl = c.labels[4]
+        bl:ClearAllPoints()
+        bl:SetPoint("TOPLEFT", PAD, -(cy + 2))
+        bl:SetText("RAID BUFFS")
+        bl:Show()
+        local bv = c.values[3]
+        bv:ClearAllPoints()
+        bv:SetPoint("TOPLEFT", PAD + LABEL_W, -cy)
+        bv:SetWidth(valueW)
+        bv:SetText(table.concat(bits, "      "))
+        bv:Show()
+        cy = cy + ROW + 6
         c.rule:ClearAllPoints()
         c.rule:SetPoint("TOPLEFT", PAD, -cy)
         c.rule:SetPoint("TOPRIGHT", -PAD, -cy)
@@ -1483,6 +1510,7 @@ local function fillLoot(ev)
     v:SetText(MUTED .. "Loot shows here after the raid, from anyone in it running Baton and Charter.|r")
     v:Show()
     c.values[2]:Hide()
+    c.values[3]:Hide()
     c:SetHeight(64)
     c:Show()
     y = 76

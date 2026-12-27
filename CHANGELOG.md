@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.13
+
+- Raid Calendar: Battle Shout and Leader of the Pack reach the whole raid on Forever, so they're no longer checked per group. Each team card has a Raid buffs row showing whether the team has them; groups only show Shaman totems.
+
 ## 0.3.12
 
 Raid loot from Baton in the Raid Calendar.
