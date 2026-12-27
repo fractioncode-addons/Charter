@@ -633,14 +633,25 @@ local current        -- the raid on screen
 local drag           -- { slot, line } while an officer drags someone
 local ghost
 
--- Only totems stay in the group on Forever; Battle Shout and Leader of the
--- Pack reach the whole raid, so those are checked per team.
+-- Forever made Battle Shout, Trueshot Aura, Leader of the Pack, Moonkin Aura
+-- and Windfury, Strength of Earth, Grace of Air, Flametongue and Fire
+-- Resistance totems raid-wide: those are checked per team, with the hour-long
+-- buffs. Other totems (Mana Spring, Healing Stream ...) and Paladin auras
+-- still only reach the caster's group.
 local GROUP_BUFFS = {
-  { class = "SHAMAN",  icon = "Spell_Nature_Windfury",            label = "Totems (Shaman)" },
+  { class = "SHAMAN",  icon = "Spell_Nature_ManaRegenTotem",      label = "Group totems (Mana Spring, Healing Stream)", who = "Shaman" },
+  { class = "PALADIN", icon = "Spell_Holy_DevotionAura",          label = "Paladin aura", who = "Paladin" },
 }
 local RAID_BUFFS = {
   { class = "WARRIOR", icon = "Ability_Warrior_BattleShout",      label = "Battle Shout", who = "Warrior" },
-  { class = "DRUID",   icon = "Spell_Nature_UnyeildingStamina",   label = "Leader of the Pack", who = "Feral Druid", spec = { feral = true, guardian = true } },
+  { class = "HUNTER",  icon = "Ability_TrueShot",                 label = "Trueshot Aura", who = "Marksmanship Hunter", spec = { marksmanship = true } },
+  { class = "DRUID",   icon = "Spell_Nature_UnyeildingStamina",   label = "Leader of the Pack", who = "Feral Druid", spec = { feral = true, guardian = true }, crit = true },
+  { class = "DRUID",   icon = "Spell_Nature_ForceOfNature",       label = "Moonkin Aura", who = "Balance Druid", spec = { balance = true }, crit = true },
+  { class = "SHAMAN",  icon = "Spell_Nature_Windfury",            label = "Raid totems", who = "Shaman" },
+  { class = "PRIEST",  icon = "Spell_Holy_WordFortitude",         label = "Fortitude", who = "Priest" },
+  { class = "DRUID",   icon = "Spell_Nature_Regeneration",        label = "Mark of the Wild", who = "Druid" },
+  { class = "MAGE",    icon = "Spell_Holy_MagicalSentry",         label = "Arcane Intellect", who = "Mage" },
+  { class = "PALADIN", icon = "Spell_Holy_FistOfJustice",         label = "Blessings", who = "Paladin" },
 }
 
 -- Which buffs a set of players brings: list of { def, present }
@@ -1219,29 +1230,49 @@ local function fillGroups(ev)
         end
         for i = #list + 1, #c.cells do c.cells[i]:Hide() end
         cy = hy + math.ceil(#list / cellsPerRow) * ROW
-        -- raid-wide buffs this team brings
+        -- raid-wide buffs this team brings, in a grid like the healers
         local teamSlots = {}
         for _, zd in ipairs(sec.zones) do
           for _, sl in ipairs(zd.slots) do teamSlots[#teamSlots + 1] = sl end
         end
-        local bits = {}
-        for _, b in ipairs(groupBuffs(teamSlots, RAID_BUFFS)) do
-          local icon = "|TInterface\\Icons\\" .. b.def.icon .. ":14:14:0:0:64:64:5:59:5:59|t "
-          bits[#bits + 1] = b.present and (icon .. GOOD .. b.def.label .. "|r")
-            or (MUTED .. "No " .. b.def.label .. " (needs a " .. b.def.who .. ")|r")
-        end
+        local buffs = groupBuffs(teamSlots, RAID_BUFFS)
+        -- Leader of the Pack and Moonkin Aura don't stack: one is enough
+        local crit = false
+        for _, b in ipairs(buffs) do if b.def.crit and b.present then crit = true end end
         local bl = c.labels[4]
         bl:ClearAllPoints()
         bl:SetPoint("TOPLEFT", PAD, -(cy + 2))
         bl:SetText("RAID BUFFS")
         bl:Show()
-        local bv = c.values[3]
-        bv:ClearAllPoints()
-        bv:SetPoint("TOPLEFT", PAD + LABEL_W, -cy)
-        bv:SetWidth(valueW)
-        bv:SetText(table.concat(bits, "      "))
-        bv:Show()
-        cy = cy + ROW + 6
+        c.values[3]:Hide()
+        c.buffCells = c.buffCells or {}
+        local bPer = math.max(1, math.floor(valueW / 160))
+        local bW = math.floor(valueW / bPer)
+        for i, b in ipairs(buffs) do
+          local cell = c.buffCells[i]
+          if not cell then
+            cell = UI.Text(c, 12, col.text)
+            cell:SetJustifyH("LEFT")
+            cell:SetWordWrap(false)
+            c.buffCells[i] = cell
+          end
+          local icon = "|TInterface\\Icons\\" .. b.def.icon .. ":14:14:0:0:64:64:5:59:5:59|t "
+          local text
+          if b.present then
+            text = icon .. GOOD .. b.def.label .. "|r"
+          elseif b.def.crit and crit then
+            text = icon .. MUTED .. b.def.label .. " (crit covered)|r"
+          else
+            text = MUTED .. "No " .. b.def.label .. "|r"
+          end
+          local ci, ri = (i - 1) % bPer, math.floor((i - 1) / bPer)
+          cell:ClearAllPoints()
+          cell:SetPoint("TOPLEFT", PAD + LABEL_W + ci * bW, -(cy + ri * ROW))
+          cell:SetWidth(bW - 8)
+          cell:SetText(text)
+          cell:Show()
+        end
+        cy = cy + math.ceil(#buffs / bPer) * ROW + 6
         c.rule:ClearAllPoints()
         c.rule:SetPoint("TOPLEFT", PAD, -cy)
         c.rule:SetPoint("TOPRIGHT", -PAD, -cy)
@@ -1250,6 +1281,7 @@ local function fillGroups(ev)
       end
     end
     if not showRoles then
+      for _, x in ipairs(c.buffCells or {}) do x:Hide() end
       for _, x in ipairs(c.labels) do x:Hide() end
       for _, x in ipairs(c.values) do x:Hide() end
       for _, x in ipairs(c.cells) do x:Hide() end
@@ -1502,6 +1534,7 @@ local function fillLoot(ev)
     c.sub:SetText("")
     for _, x in ipairs(c.labels) do x:Hide() end
     for _, x in ipairs(c.cells) do x:Hide() end
+    for _, x in ipairs(c.buffCells or {}) do x:Hide() end
     c.rule:Hide()
     local v = c.values[1]
     v:ClearAllPoints()
@@ -1525,6 +1558,7 @@ local function fillLoot(ev)
     for _, x in ipairs(c.labels) do x:Hide() end
     for _, x in ipairs(c.values) do x:Hide() end
     for _, x in ipairs(c.cells) do x:Hide() end
+    for _, x in ipairs(c.buffCells or {}) do x:Hide() end
     c.rule:Hide()
     local blocks = C.LootBlocks(night, state.lootQ)
     local shown = 0

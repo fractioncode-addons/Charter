@@ -215,8 +215,11 @@ manager for WoW Forever; Roster Forge — UI proof of concept).
 
 ## Changes
 ### 0.3.13
-- Forever finding (guild feedback): Battle Shout and Leader of the Pack are
-  raid-wide; totems are still per group. GROUP_BUFFS vs RAID_BUFFS.
+- Forever (Oct 15 2026 beta notes, live): Battle Shout, Trueshot Aura,
+  Leader of the Pack, Moonkin Aura and Windfury / Strength of Earth / Grace
+  of Air / Flametongue / Fire Resistance totems are raid-wide; LotP and
+  Moonkin don't stack (3% crit each). Assumed still per group: other totems
+  and Paladin auras. GROUP_BUFFS vs RAID_BUFFS in UICalendar.
 
 ### 0.3.12
 - Loot view, Baton import and loot sync (Events.lua loot section,
