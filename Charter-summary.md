@@ -200,7 +200,9 @@ manager for WoW Forever; Roster Forge — UI proof of concept).
   bosses, loot[] with player, itemID, itemName, quality, boss, time,
   rollType MS/OS/DE, winRoll {choice, roll}, assigned, allPassed, test).
   Baton has no addon comms (blocked in encounters), so Charter shares.
-- MatchNight: nearest raid with start -90 min..+5 h; team = most players
+- MatchNight: nearest raid with start -90 min..+5 h whose title fits the
+  dungeon (NightFitsRaid: a title naming a known raid must name this one;
+  words from BatonDB instance names, 4+ letters, minus lair/summit/...); team = most players
   in that team's groups, "" if 2+ teams with 5+ each. ReadBaton keeps only
   quality >= 2, last 14 days, not test nights; stores our copy unless a
   better one (more awarded, then more items) came from someone else.

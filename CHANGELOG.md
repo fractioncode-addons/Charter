@@ -4,7 +4,7 @@
 
 Raid loot from Baton in the Raid Calendar.
 - Each raid has a Groups / Loot switch. Loot shows every raid night of that evening as a card: each boss with its drops (item icon, the item in its quality colour, the winner in their class colour and how they won it: MS or OS roll, assigned, disenchanted). Epic+ / Rare+ / All filter. Hover an item for its tooltip; shift-click links it in chat. After the raid, the raid opens on its loot.
-- Charter reads Baton's loot log and matches each night to the raid by its start time, and to a team by who was in it (a night with several teams in it, like a 40-man, counts for the whole raid).
+- Charter reads Baton's loot log and matches each night to the raid by its start time and its name (a raid called "Onyxia" only takes Onyxia's Lair loot; a raid with a general name like "Raid" takes any), and to a team by who was in it (a night with several teams in it, like a 40-man, counts for the whole raid).
 - Every team's loot, not just yours: after the raid (out of combat, never during a boss), Charter shares the loot with the guild, so anyone in a team running Baton and Charter is enough. The loot master's copy, with the rolls, is preferred. Only players who were in the raid (or officers) can share its loot.
 - Team tabs work for loot too, and Export shows the loot version when you're on Loot, ready to screenshot for Discord.
 - Member cards list what that player won in the last 14 days.

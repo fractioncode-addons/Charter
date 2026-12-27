@@ -1165,14 +1165,55 @@ function C:EventLoot(id)
   return g.eventLoot
 end
 
+-- Raid names: a raid titled "Onyxia" only takes Onyxia's Lair loot, one
+-- titled "Hyjal 27/12" only Hyjal Summit's. A title naming no raid ("Raid",
+-- "Team runs") takes any. Words come from every raid Baton has recorded.
+local NAME_SKIP = { the = true, lair = true, summit = true, deeps = true, temple = true, keep = true,
+  caverns = true, cavern = true, ruins = true, halls = true, hall = true, citadel = true, raid = true }
+local function nameWords(text)
+  local out = {}
+  for w in (text or ""):lower():gsub("'s%f[%A]", ""):gmatch("[%a']+") do
+    w = w:gsub("'", "")
+    if #w >= 4 and not NAME_SKIP[w] then out[#out + 1] = w end
+  end
+  return out
+end
+
+local knownWords
+local function raidWords()
+  if knownWords then return knownWords end
+  knownWords = {}
+  local db = _G.BatonDB
+  for _, night in pairs(type(db) == "table" and type(db.raids) == "table" and db.raids or {}) do
+    for _, w in ipairs(nameWords(type(night) == "table" and night.instance or "")) do knownWords[w] = true end
+  end
+  return knownWords
+end
+
+-- Can this raid hold loot from this dungeon (by its title)?
+function C:NightFitsRaid(ev, instance)
+  local title = " " .. (ev.title or ""):lower():gsub("'", "") .. " "
+  local mine, others = false, false
+  for _, w in ipairs(nameWords(instance)) do
+    if title:find(w, 1, true) then mine = true end
+  end
+  if mine then return true end
+  for w in pairs(raidWords()) do
+    if title:find(w, 1, true) then others = true break end
+  end
+  return not others
+end
+
 -- Which raid in the calendar a Baton night belongs to (started from 90
--- minutes before the raid's time to 5 hours after), and which team: the team
--- most of its players are in ("" when it's the whole raid, e.g. a 40-man).
+-- minutes before the raid's time to 5 hours after, and the title fits),
+-- and which team: the team most of its players are in ("" when it's the
+-- whole raid, e.g. a 40-man).
 function C:MatchNight(night)
   local best, bestD
   for _, ev in pairs(self:Events()) do
     local d = (night.started or 0) - (ev.t or 0)
-    if d > -90 * 60 and d < 5 * 3600 and (not bestD or math.abs(d) < bestD) then
+    if d > -90 * 60 and d < 5 * 3600 and self:NightFitsRaid(ev, night.instance)
+      and (not bestD or math.abs(d) < bestD) then
       best, bestD = ev, math.abs(d)
     end
   end
@@ -1213,9 +1254,14 @@ function C:ReadBaton()
   local me = g.members[UnitGUID("player") or ""]
   local changed = {}
   local cutoff = self.Now() - 14 * 86400
+  knownWords = nil
   for nightId, night in pairs(db.raids) do
     if type(night) == "table" and not night.test and (night.started or 0) > cutoff and type(night.loot) == "table" then
       local ev, team = self:MatchNight(night)
+      -- take it off any other raid it was filed under before
+      for evId, nights in pairs(self:EventLoot()) do
+        if (not ev or evId ~= ev.id) and nights[nightId] then nights[nightId] = nil end
+      end
       if ev then
         local items, awarded = {}, 0
         for _, l in ipairs(night.loot) do
@@ -1329,6 +1375,10 @@ function C:OnLootMessage(kind, h, parts, senderRec)
     self:Debug("Ignored raid loot from " .. self.DisplayName(senderRec.name) .. ": not in that raid.")
     return
   end
+  if ev and not self:NightFitsRaid(ev, h[7] or "") then
+    self:Debug("Ignored " .. (h[7] or "loot") .. " for \"" .. (ev.title or "") .. "\": a different raid.")
+    return
+  end
   lootLastSent[evId .. "/" .. nightId] = GetTime()   -- someone sent it: don't answer with ours
   local rec = {
     night = nightId, team = h[6] or "", instance = h[7] or "Raid", started = tonumber(h[8]) or 0,
@@ -1399,8 +1449,15 @@ C:Listen("READY", function()
   -- loot for raids that are gone
   local g = C:Guild()
   if g and g.eventLoot then
-    for id in pairs(g.eventLoot) do
-      if not g.events[id] then g.eventLoot[id] = nil end
+    for id, nights in pairs(g.eventLoot) do
+      local ev = g.events[id]
+      if not ev then
+        g.eventLoot[id] = nil
+      else
+        for nid, night in pairs(nights) do
+          if not C:NightFitsRaid(ev, night.instance) then nights[nid] = nil end
+        end
+      end
     end
   end
   C_Timer.After(20, function() C:RequestEvents() end)
