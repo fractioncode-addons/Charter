@@ -27,7 +27,8 @@ synced between guildmates over the guild addon channel. Beta.
   unused since the 0.3.1 layout: chat always fills the Roster page's left side.)
 - `guilds[guildKey]`: members[guid], former[guid], log, baselined, lastScan,
   guildRec (shared guild settings, e.g. officerRanks), events, eventsGone,
-  eventLoot[raid id][Baton night id] (loot from Baton), lootSent,
+  eventLoot[raid id][Baton night id] (loot from Baton; raid id "auto:<night
+  id>" = a raid made from loot, no Raid-Helper raid), lootSent,
   rhLinks (Raid-Helper user id -> member guid, this client only). Shared
   field `did` = a player's Discord user id (on their main).
 - `privateNotes[guid]` (never shared), `window` (position, height).

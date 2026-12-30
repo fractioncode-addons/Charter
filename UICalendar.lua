@@ -585,6 +585,15 @@ end
 
 local pastLabel
 
+-- Were you (any of your characters) in a raid made from loot?
+local function wasThere(ev)
+  for _, name in ipairs(ev.players or {}) do
+    local rec = C:FindByName(name)
+    if rec and C:IsMine(rec) then return true end
+  end
+  return false
+end
+
 local function fillList(up, past)
   local y, i = 0, 0
   local function add(ev, old)
@@ -596,10 +605,16 @@ local function fillList(up, past)
     r.selected = ev.id == state.selected
     r.title:SetText((old and MUTED or "") .. (ev.title ~= "" and ev.title or "Raid"))
     r.left:SetText(old and "" or C.Until(ev.t))
-    local mine = C:MySlot(ev)
-    local place = mine and C.SlotPlace(mine) or ""
-    r.sub:SetText((old and MUTED or "") .. C.EventWhen(ev.t) .. MUTED .. " · " .. #ev.slots .. " players"
-      .. (place ~= "" and (" · |cffe0b252You: " .. place .. "|r") or ""))
+    if ev.auto then
+      -- a raid made from loot
+      r.sub:SetText((old and MUTED or "") .. C.EventWhen(ev.t) .. MUTED .. " · from loot · " .. #ev.players .. " players"
+        .. (wasThere(ev) and " · |cffe0b252You were there|r" or "") .. "|r")
+    else
+      local mine = C:MySlot(ev)
+      local place = mine and C.SlotPlace(mine) or ""
+      r.sub:SetText((old and MUTED or "") .. C.EventWhen(ev.t) .. MUTED .. " · " .. #ev.slots .. " players"
+        .. (place ~= "" and (" · |cffe0b252You: " .. place .. "|r") or ""))
+    end
     r:Paint()
     r:Show()
     y = y + ROW_H
@@ -1612,9 +1627,46 @@ local function fillLoot(ev)
     c:Show()
     y = y + 36 + tallest + 6 + 14
   end
+  -- a raid made from loot has no groups: who was there instead
+  if ev.auto and #ev.players > 0 then
+    nc = nc + 1
+    local c = card(nc)
+    c:ClearAllPoints()
+    c:SetPoint("TOPLEFT", 0, -y)
+    c:SetWidth(cardW)
+    for _, x in ipairs(c.labels) do x:Hide() end
+    for _, x in ipairs(c.values) do x:Hide() end
+    for _, x in ipairs(c.cells) do x:Hide() end
+    for _, x in ipairs(c.buffCells or {}) do x:Hide() end
+    c.rule:Hide()
+    c.title:SetText("Players")
+    c.sub:SetText(#ev.players .. " in the raid")
+    if not c.players then
+      c.players = UI.Text(c, 12, col.text)
+      c.players:SetJustifyH("LEFT")
+      c.players:SetJustifyV("TOP")
+      c.players:SetWordWrap(true)
+      c.players:SetSpacing(4)
+    end
+    local names = {}
+    for _, name in ipairs(ev.players) do names[#names + 1] = winnerName(name) end
+    c.players:ClearAllPoints()
+    c.players:SetPoint("TOPLEFT", PAD, -36)
+    c.players:SetWidth(inner)
+    c.players:SetText(table.concat(names, ",   "))
+    c.players:Show()
+    local h = math.max(18, math.ceil(c.players:GetStringHeight() or 0))
+    c:SetHeight(36 + h + 14)
+    c:Show()
+    y = y + 36 + h + 14 + 14
+  end
   for i = nr + 1, #lootRows do lootRows[i]:Hide() end
   for i = nh + 1, #lootHeads do lootHeads[i]:Hide() end
   for i = nc + 1, #cards do cards[i]:Hide() end
+  -- the players text only belongs on that one card
+  for i, c in ipairs(cards) do
+    if c.players and not (ev.auto and i == nc and #ev.players > 0) then c.players:Hide() end
+  end
   d.child:SetHeight(math.max(10, y))
 end
 
@@ -1958,16 +2010,46 @@ end
 
 -- Refresh -------------------------------------------------------------------------------------
 
+-- The Groups / Loot switch and the loot quality filter (made once).
+local function makeViewButtons(d)
+  if d.views then return end
+    d.views = {}
+    for i, key in ipairs({ "groups", "loot" }) do
+      local b = UI.Button(d, "", 70, 24, "chip")
+      b.key = key
+      b:SetScript("OnClick", function(self)
+        state.view[current.id] = self.key
+        C:RefreshCalendarPage()
+        d.scroll:SetVerticalScroll(0)
+      end)
+      d.views[i] = b
+    end
+    d.views[2]:SetPoint("TOPRIGHT", -14, -88)
+    d.views[1]:SetPoint("RIGHT", d.views[2], "LEFT", -6, 0)
+    d.lootQ = {}
+    for i, q in ipairs({ { 4, "Epic+" }, { 3, "Rare+" }, { 2, "All" } }) do
+      local b = UI.Button(d, q[2], 56, 24, "chip")
+      b.q = q[1]
+      b:SetScript("OnClick", function(self)
+        state.lootQ = self.q
+        C:RefreshCalendarPage()
+      end)
+      d.lootQ[i] = b
+    end
+    d.lootQ[3]:SetPoint("RIGHT", d.views[1], "LEFT", -16, 0)
+    d.lootQ[2]:SetPoint("RIGHT", d.lootQ[3], "LEFT", -4, 0)
+    d.lootQ[1]:SetPoint("RIGHT", d.lootQ[2], "LEFT", -4, 0)
+end
+
 function C:RefreshCalendarPage()
   if not page then return end
   local officer = self:IAmOfficer()
   page.import:SetShown(officer)
-  local up, past = self:SortedEvents()
+  local up, past = self:SortedEvents(true)
   local all = {}
   for _, ev in ipairs(up) do all[#all + 1] = ev end
   for _, ev in ipairs(past) do all[#all + 1] = ev end
-  local events = self:Events()
-  if not (state.selected and events[state.selected]) then state.selected = all[1] and all[1].id or nil end
+  if not (state.selected and self:RaidById(state.selected)) then state.selected = all[1] and all[1].id or nil end
   fillList(up, past)
   page.listEmpty:SetShown(#all == 0)
   page.listEmpty:SetText(officer
@@ -1975,15 +2057,17 @@ function C:RefreshCalendarPage()
     or "No raids yet. When an officer imports one from Raid-Helper, it shows up here.")
 
   local d = page.detail
-  local ev = state.selected and events[state.selected]
+  local ev = self:RaidById(state.selected)
+  local auto = ev and ev.auto
   for _, part in ipairs({ d.title, d.chip, d.when, d.me, d.counts, d.scroll, d.discord }) do part:SetShown(ev ~= nil) end
   current = ev
-  for _, b in ipairs({ d.edit, d.remove, d.addPlayer, d.addSignups }) do b:SetShown(ev ~= nil and officer) end
+  -- a raid made from loot can't be edited (there's nothing to edit)
+  for _, b in ipairs({ d.edit, d.remove, d.addPlayer, d.addSignups }) do b:SetShown(ev ~= nil and officer and not auto) end
   d.discord:ClearAllPoints()
-  if officer then d.discord:SetPoint("RIGHT", d.edit, "LEFT", -6, 0) else d.discord:SetPoint("TOPRIGHT", -14, -12) end
+  if officer and not auto then d.discord:SetPoint("RIGHT", d.edit, "LEFT", -6, 0) else d.discord:SetPoint("TOPRIGHT", -14, -12) end
   d.invite:ClearAllPoints()
   d.invite:SetPoint("RIGHT", d.discord, "LEFT", -6, 0)
-  d.invite:SetShown(ev ~= nil)
+  d.invite:SetShown(ev ~= nil and not auto)
   if not ev then
     d.missing:Hide()
     for _, b in ipairs(d.views or {}) do b:Hide() end
@@ -2004,6 +2088,24 @@ function C:RefreshCalendarPage()
   d.chip.text:SetText(untilText)
   d.chip:SetWidth(math.ceil(d.chip.text:GetStringWidth()) + 16)
   d.chip:SetShown(untilText ~= "")
+  if auto then
+    d.when:SetText(C.EventWhen(ev.t, true) .. " (your time)  ·  made from loot, no Raid-Helper raid"
+      .. ((ev.by and ev.by ~= "") and ("  ·  recorded by " .. C.DisplayName(ev.by)) or ""))
+    d.me:SetText(wasThere(ev) and "You were in this raid  ·  " or (MUTED .. "You weren't in this raid  ·  |r"))
+    local n = 0
+    for _, night in pairs(C:EventLoot(ev.id)) do n = n + #night.items end
+    d.counts:SetText(#ev.players .. " players  ·  " .. n .. " items")
+    d.missing:Hide()
+    state.view[ev.id] = "loot"
+    for _, b in ipairs(teamTabs) do b:Hide() end
+    d.scroll:SetPoint("TOPLEFT", 10, -120)
+    makeViewButtons(d)
+    for _, b in ipairs(d.views) do b:Hide() end
+    for _, b in ipairs(d.lootQ) do UI.SetActive(b, b.q == state.lootQ) b:Show() end
+    d.discord:SetScript("OnClick", function() C:ShowRaidPoster(ev, false) end)
+    fillLoot(ev)
+    return
+  end
   d.when:SetText(C.EventWhen(ev.t, true) .. " (your time)"
     .. ((ev.by and ev.by ~= "") and ("  ·  from " .. C.DisplayName(ev.by)) or "") .. "  ·  updated " .. C.Ago(ev.updated))
   local mine = self:MySlot(ev)
@@ -2128,39 +2230,12 @@ function C:RefreshCalendarPage()
     view = (nLoot > 0 and (ev.t or 0) + 3 * 3600 < C.Now()) and "loot" or "groups"
     state.view[ev.id] = view
   end
-  if not d.views then
-    d.views = {}
-    for i, key in ipairs({ "groups", "loot" }) do
-      local b = UI.Button(d, "", 70, 24, "chip")
-      b.key = key
-      b:SetScript("OnClick", function(self)
-        state.view[current.id] = self.key
-        C:RefreshCalendarPage()
-        d.scroll:SetVerticalScroll(0)
-      end)
-      d.views[i] = b
-    end
-    d.views[2]:SetPoint("TOPRIGHT", -14, -88)
-    d.views[1]:SetPoint("RIGHT", d.views[2], "LEFT", -6, 0)
-    d.lootQ = {}
-    for i, q in ipairs({ { 4, "Epic+" }, { 3, "Rare+" }, { 2, "All" } }) do
-      local b = UI.Button(d, q[2], 56, 24, "chip")
-      b.q = q[1]
-      b:SetScript("OnClick", function(self)
-        state.lootQ = self.q
-        C:RefreshCalendarPage()
-      end)
-      d.lootQ[i] = b
-    end
-    d.lootQ[3]:SetPoint("RIGHT", d.views[1], "LEFT", -16, 0)
-    d.lootQ[2]:SetPoint("RIGHT", d.lootQ[3], "LEFT", -4, 0)
-    d.lootQ[1]:SetPoint("RIGHT", d.lootQ[2], "LEFT", -4, 0)
-  end
+  makeViewButtons(d)
   d.views[1].text:SetText("Groups")
   d.views[2].text:SetText("Loot" .. (nLoot > 0 and (MUTED .. "  " .. nLoot .. "|r") or ""))
   d.views[2]:SetWidth(math.ceil(d.views[2].text:GetStringWidth()) + 26)
   d.views[2].tip = "What dropped and who won it, from Baton (anyone in the raid running Baton and Charter shares it)."
-  for _, b in ipairs(d.views) do UI.SetActive(b, b.key == view) b:Show() end
+  for _, b in ipairs(d.views) do UI.SetActive(b, b.key == view) b:SetShown(not ev.auto) end
   for _, b in ipairs(d.lootQ) do UI.SetActive(b, b.q == state.lootQ) b:SetShown(view == "loot") end
   if view == "loot" then fillLoot(ev) else fillGroups(ev) end
 end

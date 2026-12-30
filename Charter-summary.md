@@ -214,6 +214,15 @@ manager for WoW Forever; Roster Forge — UI proof of concept).
   Accepts L from officers or anyone resolved to a player in that raid.
 
 ## Changes
+### 0.3.14
+- Raids made from loot: a Baton night that matches no raid is stored at
+  eventLoot["auto:<night id>"][night id] (players = names Baton saw). Not in
+  g.events, so never sent as E. AutoRaids()/RaidById() build raid-like
+  tables (auto = true); SortedEvents(true) adds them for the list only. L
+  carries players (h[12]); a receiver files an auto night under a matching
+  raid it has; senders of auto nights must be in players (or officers).
+  RefileAutoLoot on EVENTS_UPDATED moves them when a matching raid appears.
+
 ### 0.3.13
 - Forever (Oct 15 2026 beta notes, live): Battle Shout, Trueshot Aura,
   Leader of the Pack, Moonkin Aura and Windfury / Strength of Earth / Grace

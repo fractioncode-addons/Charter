@@ -369,11 +369,17 @@ function C:Events()
 end
 
 -- Raids, soonest first; past ones (started over 6 hours ago) at the end, newest first.
-function C:SortedEvents()
+-- withAuto: also the raids made from loot (Raid Calendar list only).
+function C:SortedEvents(withAuto)
   local now = self.Now()
   local up, past = {}, {}
   for _, ev in pairs(self:Events()) do
     if (ev.t or 0) > now - 6 * 3600 then up[#up + 1] = ev else past[#past + 1] = ev end
+  end
+  if withAuto and self.AutoRaids then
+    for _, ev in pairs(self:AutoRaids()) do
+      if (ev.t or 0) > now - 6 * 3600 then up[#up + 1] = ev else past[#past + 1] = ev end
+    end
   end
   table.sort(up, function(a, b) return (a.t or 0) < (b.t or 0) end)
   table.sort(past, function(a, b) return (a.t or 0) > (b.t or 0) end)
@@ -1138,8 +1144,13 @@ end
 --   "OS 4", "MS (assigned)", "DE", "passed" or ""), t (seconds after the start) }
 -- Wire (scope "lt", GUILD):
 --   L: L, sender, "lt", raid id, night id, team, instance, started, updated,
---      awarded, by   then one record per item: id, q, p, b, h, t, n
---   R: R, sender, "lt", raid ids ("id,id,..") (asks for loot of these raids)
+--      awarded, by, players ("Name,Name,..")   then one record per item:
+--      id, q, p, b, h, t, n
+--   R: R, sender, "lt", raid ids ("id,id,..") (asks for loot of these raids,
+--      and every raid made from loot)
+-- A night that matches no raid in the calendar is filed under "auto:<night
+-- id>": a raid made from loot (title = the dungeon, time = when it started,
+-- players = who Baton saw). It moves to a real raid once one matches.
 
 local LOOT_MIN_Q = 2
 
@@ -1258,11 +1269,13 @@ function C:ReadBaton()
   for nightId, night in pairs(db.raids) do
     if type(night) == "table" and not night.test and (night.started or 0) > cutoff and type(night.loot) == "table" then
       local ev, team = self:MatchNight(night)
+      -- no raid for it in the calendar: a raid made from loot
+      if not ev then ev, team = { id = "auto:" .. nightId, auto = true }, "" end
       -- take it off any other raid it was filed under before
       for evId, nights in pairs(self:EventLoot()) do
-        if (not ev or evId ~= ev.id) and nights[nightId] then nights[nightId] = nil end
+        if evId ~= ev.id and nights[nightId] then nights[nightId] = nil end
       end
-      if ev then
+      do
         local items, awarded = {}, 0
         for _, l in ipairs(night.loot) do
           if (l.quality or 0) >= LOOT_MIN_Q and l.itemID then
@@ -1274,13 +1287,20 @@ function C:ReadBaton()
             }
           end
         end
+        local players = {}
+        for _, p in pairs(type(night.players) == "table" and night.players or {}) do
+          if type(p) == "table" and p.name then players[#players + 1] = C.Clean(p.name, 40) end
+        end
+        table.sort(players)
         local rec = {
           night = nightId, team = team, instance = C.Clean(night.instance or "Raid", 40), started = night.started,
           by = me and me.name or UnitName("player"), updated = self.Now(), awarded = awarded, items = items,
+          players = players,
         }
         local store = self:EventLoot(ev.id)
         local cur = store[nightId]
         -- keep a better copy we got from someone else (the loot master's)
+        if cur and cur.by ~= rec.by and not cur.players then cur.players = players end
         if not cur or cur.by == rec.by or (rec.awarded > (cur.awarded or 0)) or
           (rec.awarded == (cur.awarded or 0) and #rec.items > #cur.items) then
           store[nightId] = rec
@@ -1302,7 +1322,8 @@ local lootLastSent = {}   -- ["raid/night"] = GetTime()
 function C:SendLoot(evId, rec)
   local c = C.Clean
   local body = table.concat({ "L", C.ShortGuid(UnitGUID("player")), "lt", evId, rec.night, c(rec.team, 30),
-    c(rec.instance, 40), tostring(rec.started or 0), tostring(rec.updated or 0), tostring(rec.awarded or 0), c(rec.by, 40) }, F)
+    c(rec.instance, 40), tostring(rec.started or 0), tostring(rec.updated or 0), tostring(rec.awarded or 0), c(rec.by, 40),
+    table.concat(rec.players or {}, ",") }, F)
   for _, it in ipairs(rec.items) do
     body = body .. R .. table.concat({ tostring(it.id), tostring(it.q), c(it.p, 40), c(it.b, 40), c(it.h, 20), tostring(it.t), c(it.n, 50) }, F)
   end
@@ -1330,8 +1351,14 @@ function C:ShareLoot()
 end
 
 -- someone who was in the raid (any team), or an officer
-local function mayReport(ev, senderRec)
+local function mayReport(ev, senderRec, players)
   if C:RankIsOfficer(senderRec.rankIndex) then return true end
+  -- in the list of players Baton saw (any of that player's characters)
+  if players then
+    for _, char in ipairs(C:PlayerChars(C:PlayerOf(senderRec))) do
+      if players[C.NameKey(char.name)] then return true end
+    end
+  end
   if not ev then return false end
   local p = C:PlayerOf(senderRec)
   for _, s in ipairs(ev.slots) do
@@ -1356,6 +1383,9 @@ function C:OnLootMessage(kind, h, parts, senderRec)
     C_Timer.After(3 + math.random() * 6, function()
       pendingR[key] = nil
       if not canTalk() then return end
+      for evId in pairs(self:EventLoot()) do
+        if evId:sub(1, 5) == "auto:" then asked[evId] = true end
+      end
       for evId in pairs(asked) do
         for _, rec in pairs(self:EventLoot(evId)) do
           local k = evId .. "/" .. rec.night
@@ -1370,8 +1400,19 @@ function C:OnLootMessage(kind, h, parts, senderRec)
   if kind ~= "L" then return end
   local evId, nightId = h[4], h[5]
   if not evId or not nightId or nightId == "" then return end
+  local list, set = {}, {}
+  for name in (h[12] or ""):gmatch("[^,]+") do
+    list[#list + 1] = name
+    set[self.NameKey(name)] = true
+  end
+  local team = h[6] or ""
+  -- a raid made from loot: file it under a raid we have for it, if any
+  if evId:sub(1, 5) == "auto:" then
+    local real, t = self:MatchNight({ started = tonumber(h[8]) or 0, instance = h[7] or "", players = set })
+    if real then evId, team = real.id, t end
+  end
   local ev = self:Events()[evId]
-  if not mayReport(ev, senderRec) then
+  if not mayReport(ev, senderRec, set) then
     self:Debug("Ignored raid loot from " .. self.DisplayName(senderRec.name) .. ": not in that raid.")
     return
   end
@@ -1381,8 +1422,9 @@ function C:OnLootMessage(kind, h, parts, senderRec)
   end
   lootLastSent[evId .. "/" .. nightId] = GetTime()   -- someone sent it: don't answer with ours
   local rec = {
-    night = nightId, team = h[6] or "", instance = h[7] or "Raid", started = tonumber(h[8]) or 0,
+    night = nightId, team = team, instance = h[7] or "Raid", started = tonumber(h[8]) or 0,
     updated = tonumber(h[9]) or 0, awarded = tonumber(h[10]) or 0, by = h[11] or "", items = {},
+    players = #list > 0 and list or nil,
   }
   for i = 2, #parts do
     local r = self.Split(parts[i], F)
@@ -1399,10 +1441,74 @@ function C:OnLootMessage(kind, h, parts, senderRec)
   local better = not cur or rec.awarded > (cur.awarded or 0)
     or (rec.awarded == (cur.awarded or 0) and #rec.items > #cur.items)
     or (rec.awarded == (cur.awarded or 0) and #rec.items == #cur.items and rec.updated > (cur.updated or 0))
-  if not better then return end
+  if not better then
+    if cur and not cur.players and rec.players then cur.players = rec.players end
+    return
+  end
+  if cur and cur.players and not rec.players then rec.players = cur.players end
   store[nightId] = rec
+  -- filed under a real raid: drop any raid made from loot for this night
+  if evId:sub(1, 5) ~= "auto:" then self:EventLoot()["auto:" .. nightId] = nil end
   self:Fire("EVENTS_UPDATED")
 end
+
+-- Raids made from loot, as raid-like tables: { id = "auto:..", auto = true,
+-- t, title, by, updated, slots = {}, players = { names } }
+function C:AutoRaids()
+  local out = {}
+  for id, nights in pairs(self:EventLoot()) do
+    if id:sub(1, 5) == "auto:" then
+      local night = nights[id:sub(6)]
+      if night then
+        out[id] = { id = id, auto = true, t = night.started, title = night.instance, by = night.by,
+          updated = night.updated, slots = {}, groups = {}, players = night.players or {} }
+      end
+    end
+  end
+  return out
+end
+
+-- A raid by id, including raids made from loot.
+function C:RaidById(id)
+  if not id then return nil end
+  return self:Events()[id] or (id:sub(1, 5) == "auto:" and self:AutoRaids()[id]) or nil
+end
+
+-- When raids change (an officer imports one, say), move raids made from
+-- loot into the raid they belong to.
+function C:RefileAutoLoot()
+  local all = self:EventLoot()
+  local moved, moves = false, {}
+  for id, nights in pairs(all) do
+    if id:sub(1, 5) == "auto:" then
+      local nightId = id:sub(6)
+      local night = nights[nightId]
+      if night then
+        local set = {}
+        for _, name in ipairs(night.players or {}) do set[self.NameKey(name)] = true end
+        local real, team = self:MatchNight({ started = night.started, instance = night.instance, players = set })
+        if real then moves[#moves + 1] = { from = id, to = real.id, night = night, nightId = nightId, team = team } end
+      end
+    end
+  end
+  for _, m in ipairs(moves) do
+    m.night.team = m.team
+    local store = self:EventLoot(m.to)
+    if not store[m.nightId] then store[m.nightId] = m.night end
+    all[m.from] = nil
+    moved = true
+  end
+  return moved
+end
+
+local refiling
+C:Listen("EVENTS_UPDATED", function()
+  if refiling then return end
+  refiling = true
+  local ok, moved = pcall(C.RefileAutoLoot, C)
+  refiling = false
+  if ok and moved then C:Fire("EVENTS_UPDATED") end
+end)
 
 function C:RequestLoot()
   local ids = {}
@@ -1449,9 +1555,13 @@ C:Listen("READY", function()
   -- loot for raids that are gone
   local g = C:Guild()
   if g and g.eventLoot then
+    local cutoff = C.Now() - 14 * 86400
     for id, nights in pairs(g.eventLoot) do
       local ev = g.events[id]
-      if not ev then
+      if id:sub(1, 5) == "auto:" then
+        local night = nights[id:sub(6)]
+        if not night or (night.started or 0) < cutoff then g.eventLoot[id] = nil end
+      elseif not ev then
         g.eventLoot[id] = nil
       else
         for nid, night in pairs(nights) do

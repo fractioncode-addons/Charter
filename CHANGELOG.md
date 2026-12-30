@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.14
+
+- Raid loot without importing: when Baton records a raid that isn't in the Raid Calendar, Charter adds it by itself, named after the dungeon (e.g. "Hyjal Summit, Fri 26 Dec 22:09") and marked "from loot". It opens on its loot and lists who was in the raid, and Export works as usual. These raids are shared with the guild like the rest of the loot, only by someone who was in them (or an officer), and are kept for 14 days.
+- If an officer imports the Raid-Helper raid later, the loot moves into it and the raid made from loot goes away.
+
 ## 0.3.13
 
 - Raid Calendar buff check follows Forever's rules. Each team card has a Raid buffs row: Battle Shout, Trueshot Aura, Leader of the Pack and Moonkin Aura (these two don't stack, so one covers the crit), Shaman raid totems (Windfury, Strength of Earth, Grace of Air ...), and the hour-long Fortitude, Mark of the Wild, Arcane Intellect and Blessings. Groups only show what still stays in a group: Shaman group totems (Mana Spring, Healing Stream) and a Paladin aura.
