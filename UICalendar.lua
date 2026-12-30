@@ -1183,6 +1183,8 @@ local function fillGroups(ev)
     c:SetWidth(cardW)
     local n = 0
     for _, zd in ipairs(sec.zones) do n = n + #zd.slots end
+    for _, t in ipairs(c.pnames or {}) do t:Hide() end
+    if c.players then c.players:Hide() end
     c.title:SetText(sec.name ~= "" and sec.name or "Groups")
     if sec.isTeam then
       local r = { T = 0, H = 0, M = 0, R = 0 }
@@ -1627,7 +1629,7 @@ local function fillLoot(ev)
     c:Show()
     y = y + 36 + tallest + 6 + 14
   end
-  -- a raid made from loot has no groups: who was there instead
+  -- a raid made from loot has no groups: who was there instead, by class
   if ev.auto and #ev.players > 0 then
     nc = nc + 1
     local c = card(nc)
@@ -1638,34 +1640,99 @@ local function fillLoot(ev)
     for _, x in ipairs(c.values) do x:Hide() end
     for _, x in ipairs(c.cells) do x:Hide() end
     for _, x in ipairs(c.buffCells or {}) do x:Hide() end
+    if c.players then c.players:Hide() end
     c.rule:Hide()
     c.title:SetText("Players")
-    c.sub:SetText(#ev.players .. " in the raid")
-    if not c.players then
-      c.players = UI.Text(c, 12, col.text)
-      c.players:SetJustifyH("LEFT")
-      c.players:SetJustifyV("TOP")
-      c.players:SetWordWrap(true)
-      c.players:SetSpacing(4)
+    -- items each player won that night
+    local won = {}
+    for _, night in pairs(C:EventLoot(ev.id)) do
+      for _, it in ipairs(night.items) do
+        if it.h ~= "DE" and it.h ~= "passed" then
+          local k = C.NameKey(it.p or "")
+          won[k] = (won[k] or 0) + 1
+        end
+      end
     end
-    local names = {}
-    for _, name in ipairs(ev.players) do names[#names + 1] = winnerName(name) end
-    c.players:ClearAllPoints()
-    c.players:SetPoint("TOPLEFT", PAD, -36)
-    c.players:SetWidth(inner)
-    c.players:SetText(table.concat(names, ",   "))
-    c.players:Show()
-    local h = math.max(18, math.ceil(c.players:GetStringHeight() or 0))
-    c:SetHeight(36 + h + 14)
+    -- by class, biggest first; people Charter doesn't know last
+    local byClass, order = {}, {}
+    for _, name in ipairs(ev.players) do
+      local rec = C:FindByName(name)
+      local cls = rec and rec.class or "?"
+      if not byClass[cls] then
+        byClass[cls] = {}
+        order[#order + 1] = cls
+      end
+      table.insert(byClass[cls], { name = rec and rec.name or name, rec = rec })
+    end
+    table.sort(order, function(x, z)
+      if (x == "?") ~= (z == "?") then return z == "?" end
+      if #byClass[x] ~= #byClass[z] then return #byClass[x] > #byClass[z] end
+      return x < z
+    end)
+    c.sub:SetText(#ev.players .. " players  ·  " .. #order .. (#order == 1 and " class" or " classes"))
+    c.pnames = c.pnames or {}
+    local np = 0
+    local PCOL = math.max(1, math.floor(inner / 190))
+    local pW = math.floor(inner / PCOL)
+    local colH = {}
+    for k = 1, PCOL do colH[k] = 0 end
+    local top = y + 38
+    for _, cls in ipairs(order) do
+      local list = byClass[cls]
+      table.sort(list, function(x, z) return x.name < z.name end)
+      local k = 1
+      for j = 2, PCOL do if colH[j] < colH[k] then k = j end end
+      local bx, by = PAD + (k - 1) * pW, top + colH[k]
+      nh = nh + 1
+      local hd = lootHead(nh)
+      hd:ClearAllPoints()
+      hd:SetPoint("TOPLEFT", bx + 4, -by)
+      hd:SetWidth(pW - 12)
+      local icon = ""
+      local tc = CLASS_ICON_TCOORDS and CLASS_ICON_TCOORDS[cls]
+      if tc then
+        icon = string.format("|TInterface\\TargetingFrame\\UI-Classes-Circles:14:14:0:0:256:256:%d:%d:%d:%d|t ",
+          tc[1] * 256, tc[2] * 256, tc[3] * 256, tc[4] * 256)
+      end
+      local label = cls == "?" and "Not in the guild" or C.ClassName(cls)
+      hd:SetText(icon .. (cls == "?" and MUTED or ("|c" .. C.ClassHex(cls))) .. label .. "|r" .. MUTED .. "  ·  " .. #list .. "|r")
+      hd:Show()
+      for i, pl in ipairs(list) do
+        np = np + 1
+        local t = c.pnames[np]
+        if not t then
+          t = UI.Text(c, 12, col.text)
+          t:SetJustifyH("LEFT")
+          t:SetWordWrap(false)
+          c.pnames[np] = t
+        end
+        t:ClearAllPoints()
+        t:SetPoint("TOPLEFT", c, "TOPLEFT", bx + 10, -(by - y + 20 + (i - 1) * 18))
+        t:SetWidth(pW - 18)
+        local n = won[C.NameKey(pl.name)]
+        local mine = pl.rec and C:IsMine(pl.rec)
+        t:SetText(((cls == "?" and MUTED) or (mine and GOLD) or ("|c" .. C.ClassHex(cls))) .. C.DisplayName(pl.name) .. "|r"
+          .. (n and (MUTED .. "  " .. n .. (n == 1 and " item" or " items") .. "|r") or ""))
+        t:Show()
+      end
+      colH[k] = colH[k] + 20 + #list * 18 + 12
+    end
+    for i = np + 1, #c.pnames do c.pnames[i]:Hide() end
+    local tallest = 0
+    for k = 1, PCOL do tallest = math.max(tallest, colH[k]) end
+    c:SetHeight(38 + tallest + 4)
     c:Show()
-    y = y + 36 + h + 14 + 14
+    y = y + 38 + tallest + 4 + 14
   end
   for i = nr + 1, #lootRows do lootRows[i]:Hide() end
   for i = nh + 1, #lootHeads do lootHeads[i]:Hide() end
   for i = nc + 1, #cards do cards[i]:Hide() end
-  -- the players text only belongs on that one card
+  -- the player names only belong on that one card
   for i, c in ipairs(cards) do
-    if c.players and not (ev.auto and i == nc and #ev.players > 0) then c.players:Hide() end
+    if c.players then c.players:Hide() end
+    if c.pnames and not (ev.auto and i == nc and #ev.players > 0) then
+      for _, t in ipairs(c.pnames) do t:Hide() end
+    end
   end
   d.child:SetHeight(math.max(10, y))
 end
