@@ -3,7 +3,8 @@
 ## 0.3.14
 
 - Raid loot without importing: when Baton records a raid that isn't in the Raid Calendar, Charter adds it by itself, named after the dungeon (e.g. "Hyjal Summit, Fri 26 Dec 22:09") and marked "from loot". It opens on its loot and lists who was in the raid, and Export works as usual. These raids are shared with the guild like the rest of the loot, only by someone who was in them (or an officer), and are kept for 14 days.
-- A raid made from loot lists its players by class (class icon, how many of each, names in class colour, and how many items each won), in columns like the loot.
+- A raid made from loot lists its players by class: a heading per class (icon, class, how many), then the names in class colour with how many items each won, in rows that line up (Warrior, Paladin, Druid, Rogue, Shaman, Hunter, Mage, Warlock, Priest).
+- Fixed: the boss names above each group of drops in the Loot view were hidden behind the card.
 - If an officer imports the Raid-Helper raid later, the loot moves into it and the raid made from loot goes away.
 
 ## 0.3.13

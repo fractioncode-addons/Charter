@@ -1512,10 +1512,18 @@ local function lootRow(i)
   return r
 end
 
+-- Headings sit on a layer above the cards (text drawn straight on the scroll
+-- area would be hidden behind them).
 local function lootHead(i)
   local t = lootHeads[i]
   if not t then
-    t = UI.Text(page.detail.child, 12, col.gold)
+    local child = page.detail.child
+    if not child.overlay then
+      child.overlay = CreateFrame("Frame", nil, child)
+      child.overlay:SetAllPoints(child)
+      child.overlay:SetFrameLevel(child:GetFrameLevel() + 6)
+    end
+    t = UI.Text(child.overlay, 12, col.gold)
     t:SetJustifyH("LEFT")
     t:SetWordWrap(false)
     lootHeads[i] = t
@@ -1664,25 +1672,22 @@ local function fillLoot(ev)
       end
       table.insert(byClass[cls], { name = rec and rec.name or name, rec = rec })
     end
-    table.sort(order, function(x, z)
-      if (x == "?") ~= (z == "?") then return z == "?" end
-      if #byClass[x] ~= #byClass[z] then return #byClass[x] > #byClass[z] end
-      return x < z
-    end)
+    local CLASS_ORDER = { WARRIOR = 1, PALADIN = 2, DRUID = 3, ROGUE = 4, SHAMAN = 5, HUNTER = 6, MAGE = 7, WARLOCK = 8, PRIEST = 9 }
+    table.sort(order, function(x, z) return (CLASS_ORDER[x] or 99) < (CLASS_ORDER[z] or 99) end)
     c.sub:SetText(#ev.players .. " players  ·  " .. #order .. (#order == 1 and " class" or " classes"))
     c.pnames = c.pnames or {}
     local np = 0
     local PCOL = math.max(1, math.floor(inner / 190))
     local pW = math.floor(inner / PCOL)
-    local colH = {}
-    for k = 1, PCOL do colH[k] = 0 end
     local top = y + 38
-    for _, cls in ipairs(order) do
+    local rowTop, rowH = top, 0
+    for ci, cls in ipairs(order) do
       local list = byClass[cls]
       table.sort(list, function(x, z) return x.name < z.name end)
-      local k = 1
-      for j = 2, PCOL do if colH[j] < colH[k] then k = j end end
-      local bx, by = PAD + (k - 1) * pW, top + colH[k]
+      -- classes left to right in rows that line up
+      local k = (ci - 1) % PCOL + 1
+      if k == 1 and ci > 1 then rowTop, rowH = rowTop + rowH, 0 end
+      local bx, by = PAD + (k - 1) * pW, rowTop
       nh = nh + 1
       local hd = lootHead(nh)
       hd:ClearAllPoints()
@@ -1707,7 +1712,7 @@ local function fillLoot(ev)
           c.pnames[np] = t
         end
         t:ClearAllPoints()
-        t:SetPoint("TOPLEFT", c, "TOPLEFT", bx + 10, -(by - y + 20 + (i - 1) * 18))
+        t:SetPoint("TOPLEFT", c, "TOPLEFT", bx + 10, -(by - y + 22 + (i - 1) * 18))
         t:SetWidth(pW - 18)
         local n = won[C.NameKey(pl.name)]
         local mine = pl.rec and C:IsMine(pl.rec)
@@ -1715,11 +1720,10 @@ local function fillLoot(ev)
           .. (n and (MUTED .. "  " .. n .. (n == 1 and " item" or " items") .. "|r") or ""))
         t:Show()
       end
-      colH[k] = colH[k] + 20 + #list * 18 + 12
+      rowH = math.max(rowH, 22 + #list * 18 + 14)
     end
     for i = np + 1, #c.pnames do c.pnames[i]:Hide() end
-    local tallest = 0
-    for k = 1, PCOL do tallest = math.max(tallest, colH[k]) end
+    local tallest = rowTop + rowH - top
     c:SetHeight(38 + tallest + 4)
     c:Show()
     y = y + 38 + tallest + 4 + 14
