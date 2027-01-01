@@ -715,6 +715,7 @@ end
 -- After a change: show it now, send it once the officer stops for a moment.
 local sendToken = {}
 function C:EventChanged(ev)
+  if ev.auto then return end
   ev.updated = self.Now()
   self:Fire("EVENTS_UPDATED")
   local token = {}
@@ -741,7 +742,7 @@ end
 -- dest: { grp = n } | { st = "Bench" } | { unplace = true } | { swap = otherSlot }
 -- Returns false and a reason when it can't.
 function C:MoveSlot(ev, s, dest)
-  if not self:IAmOfficer() or s == dest.swap then return false end
+  if ev.auto or not self:IAmOfficer() or s == dest.swap then return false end
   if dest.swap then
     local o = dest.swap
     local g1, st1 = s.grp, s.st
@@ -1144,7 +1145,8 @@ end
 --   "OS 4", "MS (assigned)", "DE", "passed" or ""), t (seconds after the start) }
 -- Wire (scope "lt", GUILD):
 --   L: L, sender, "lt", raid id, night id, team, instance, started, updated,
---      awarded, by, players ("Name,Name,..")   then one record per item:
+--      awarded, by, players ("Name,Name,.."), groups ("Name:grp:CLASS:tags;..",
+--      from Charter's own record of the raid)   then one record per item:
 --      id, q, p, b, h, t, n
 --   R: R, sender, "lt", raid ids ("id,id,..") (asks for loot of these raids,
 --      and every raid made from loot)
@@ -1251,10 +1253,91 @@ function C:MatchNight(night)
   return best, team
 end
 
+-- Raid groups ---------------------------------------------------------------------------
+-- Baton doesn't keep who was in which group, so Charter notes it during
+-- raids: g.raidGroups[Baton-style night id "YYYY-MM-DD-instanceID"] =
+-- { at, list = { { n = name, g = group, c = CLASS, t = "RL" / "MT" / "RL,MT" } } }
+-- (the last arrangement of the night). Raids made from loot show these as
+-- their groups.
+
+local function inRaidInstance()
+  local inside, kind = IsInInstance()
+  return inside and kind == "raid" and IsInRaid()
+end
+
+function C:RecordGroups()
+  if not inRaidInstance() then return end
+  local g = self:Guild()
+  if not g then return end
+  local _, _, _, _, _, _, _, instanceID = GetInstanceInfo()
+  local id = date("%Y-%m-%d") .. "-" .. tostring(instanceID or 0)
+  local list = {}
+  for i = 1, GetNumGroupMembers() do
+    local ok, name, rank, sub, _, _, class, _, _, _, role = pcall(GetRaidRosterInfo, i)
+    if ok and name and not C.IsSecret(name) and not C.IsSecret(sub) then
+      local tags = {}
+      if not C.IsSecret(rank) and rank == 2 then tags[#tags + 1] = "RL" end
+      if not C.IsSecret(role) and role == "MAINTANK" then tags[#tags + 1] = "MT" end
+      list[#list + 1] = {
+        n = C.Clean(C.DisplayName(name), 40), g = tonumber(sub) or 1,
+        c = (class and not C.IsSecret(class)) and class or "", t = table.concat(tags, ","),
+      }
+    end
+  end
+  if #list < 5 then return end
+  g.raidGroups = g.raidGroups or {}
+  g.raidGroups[id] = { at = self.Now(), list = list }
+end
+
+local groupsPending
+local function recordSoon()
+  if groupsPending then return end
+  groupsPending = true
+  C_Timer.After(3, function()
+    groupsPending = nil
+    if not (InCombatLockdown and InCombatLockdown()) then pcall(C.RecordGroups, C) end
+  end)
+end
+C:On("GROUP_ROSTER_UPDATE", recordSoon)
+C:On("PLAYER_ENTERING_WORLD", recordSoon)
+C:On("PLAYER_REGEN_ENABLED", recordSoon)
+
+-- Our record of a Baton night's groups: the same id, or (past midnight) the
+-- same instance noted within 8 hours of its start.
+function C:GroupsFor(nightId, night)
+  local all = self:Guild() and self:Guild().raidGroups
+  if not all then return nil end
+  if all[nightId] then return all[nightId].list end
+  local inst = nightId:match("%-(%d+)$")
+  for id, rec in pairs(all) do
+    if inst and id:match("%-(%d+)$") == inst and (rec.at or 0) >= (night.started or 0)
+      and (rec.at or 0) <= (night.started or 0) + 8 * 3600 then
+      return rec.list
+    end
+  end
+end
+
+function C.EncodeGroupList(list)
+  local out = {}
+  for _, p in ipairs(list or {}) do
+    out[#out + 1] = (p.n:gsub("[:;]", " ")) .. ":" .. (p.g or 1) .. ":" .. (p.c or "") .. ":" .. (p.t or "")
+  end
+  return table.concat(out, ";")
+end
+
+function C.DecodeGroupList(text)
+  local list = {}
+  for entry in (text or ""):gmatch("[^;]+") do
+    local n, grp, c, t = entry:match("^([^:]*):(%d+):([^:]*):?(.*)$")
+    if n and n ~= "" then list[#list + 1] = { n = n, g = tonumber(grp) or 1, c = c or "", t = t or "" } end
+  end
+  return #list > 0 and list or nil
+end
+
 -- Our own Baton nights -> raid loot (local only). Returns a list of
 -- { ev, rec } that changed since we last sent them.
 local function lootSig(rec)
-  return #rec.items .. ":" .. (rec.awarded or 0) .. ":" .. ((rec.items[#rec.items] or {}).t or 0)
+  return #rec.items .. ":" .. (rec.awarded or 0) .. ":" .. ((rec.items[#rec.items] or {}).t or 0) .. ":" .. #(rec.groups or {})
 end
 
 function C:ReadBaton()
@@ -1295,12 +1378,13 @@ function C:ReadBaton()
         local rec = {
           night = nightId, team = team, instance = C.Clean(night.instance or "Raid", 40), started = night.started,
           by = me and me.name or UnitName("player"), updated = self.Now(), awarded = awarded, items = items,
-          players = players,
+          players = players, groups = self:GroupsFor(nightId, night),
         }
         local store = self:EventLoot(ev.id)
         local cur = store[nightId]
         -- keep a better copy we got from someone else (the loot master's)
         if cur and cur.by ~= rec.by and not cur.players then cur.players = players end
+        if cur and cur.by ~= rec.by and not cur.groups then cur.groups = rec.groups end
         if not cur or cur.by == rec.by or (rec.awarded > (cur.awarded or 0)) or
           (rec.awarded == (cur.awarded or 0) and #rec.items > #cur.items) then
           store[nightId] = rec
@@ -1323,7 +1407,7 @@ function C:SendLoot(evId, rec)
   local c = C.Clean
   local body = table.concat({ "L", C.ShortGuid(UnitGUID("player")), "lt", evId, rec.night, c(rec.team, 30),
     c(rec.instance, 40), tostring(rec.started or 0), tostring(rec.updated or 0), tostring(rec.awarded or 0), c(rec.by, 40),
-    table.concat(rec.players or {}, ",") }, F)
+    table.concat(rec.players or {}, ","), C.EncodeGroupList(rec.groups) }, F)
   for _, it in ipairs(rec.items) do
     body = body .. R .. table.concat({ tostring(it.id), tostring(it.q), c(it.p, 40), c(it.b, 40), c(it.h, 20), tostring(it.t), c(it.n, 50) }, F)
   end
@@ -1424,7 +1508,7 @@ function C:OnLootMessage(kind, h, parts, senderRec)
   local rec = {
     night = nightId, team = team, instance = h[7] or "Raid", started = tonumber(h[8]) or 0,
     updated = tonumber(h[9]) or 0, awarded = tonumber(h[10]) or 0, by = h[11] or "", items = {},
-    players = #list > 0 and list or nil,
+    players = #list > 0 and list or nil, groups = C.DecodeGroupList(h[13]),
   }
   for i = 2, #parts do
     local r = self.Split(parts[i], F)
@@ -1443,9 +1527,11 @@ function C:OnLootMessage(kind, h, parts, senderRec)
     or (rec.awarded == (cur.awarded or 0) and #rec.items == #cur.items and rec.updated > (cur.updated or 0))
   if not better then
     if cur and not cur.players and rec.players then cur.players = rec.players end
+    if cur and not cur.groups and rec.groups then cur.groups = rec.groups end
     return
   end
   if cur and cur.players and not rec.players then rec.players = cur.players end
+  if cur and cur.groups and not rec.groups then rec.groups = cur.groups end
   store[nightId] = rec
   -- filed under a real raid: drop any raid made from loot for this night
   if evId:sub(1, 5) ~= "auto:" then self:EventLoot()["auto:" .. nightId] = nil end
@@ -1460,8 +1546,16 @@ function C:AutoRaids()
     if id:sub(1, 5) == "auto:" then
       local night = nights[id:sub(6)]
       if night then
+        local slots, groups = {}, {}
+        for _, p in ipairs(night.groups or {}) do
+          slots[#slots + 1] = {
+            u = "", raw = p.n, c = p.n, cls = p.c or "", spec = "", note = "", st = "",
+            role = ((p.t or ""):find("MT") and "T") or "", grp = p.g, tag = p.t or "", heals = "",
+          }
+          groups[p.g] = ""
+        end
         out[id] = { id = id, auto = true, t = night.started, title = night.instance, by = night.by,
-          updated = night.updated, slots = {}, groups = {}, players = night.players or {} }
+          updated = night.updated, slots = slots, groups = groups, players = night.players or {} }
       end
     end
   end
@@ -1556,6 +1650,9 @@ C:Listen("READY", function()
   local g = C:Guild()
   if g and g.eventLoot then
     local cutoff = C.Now() - 14 * 86400
+    for id, rec in pairs(g.raidGroups or {}) do
+      if (rec.at or 0) < cutoff then g.raidGroups[id] = nil end
+    end
     for id, nights in pairs(g.eventLoot) do
       local ev = g.events[id]
       if id:sub(1, 5) == "auto:" then

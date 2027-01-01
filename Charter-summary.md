@@ -214,6 +214,16 @@ manager for WoW Forever; Roster Forge — UI proof of concept).
   Accepts L from officers or anyone resolved to a player in that raid.
 
 ## Changes
+### 0.3.15
+- g.raidGroups[Baton-style id "YYYY-MM-DD-instanceID"] = { at, list of
+  { n, g, c, t } }: RecordGroups on GROUP_ROSTER_UPDATE / PLAYER_ENTERING_WORLD
+  / PLAYER_REGEN_ENABLED (3 s later, out of combat, only in a raid instance;
+  GetRaidRosterInfo in pcall, secret values skipped; rank 2 = RL, role
+  MAINTANK = MT). GroupsFor(night): same id, else same instance within 8 h
+  of the start (past midnight). Sent as L h[13] "Name:grp:CLASS:tags;..".
+  AutoRaids builds slots from them; auto raids are view-only (MoveSlot,
+  EventChanged, drag and officer menu refuse ev.auto).
+
 ### 0.3.14
 - Raids made from loot: a Baton night that matches no raid is stored at
   eventLoot["auto:<night id>"][night id] (players = names Baton saw). Not in

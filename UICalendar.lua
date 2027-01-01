@@ -788,7 +788,7 @@ function endDrag()
 end
 
 local function startDrag(l)
-  if not (current and l.slot and C:IAmOfficer()) then return end
+  if not (current and l.slot and C:IAmOfficer()) or current.auto then return end
   if not ghost then buildGhost() end
   drag = { slot = l.slot, line = l }
   ghost.text:SetText(l.text:GetText())
@@ -841,7 +841,7 @@ local function slotMenu(owner, ev, s, rec)
     if rec then C:ShowNameMenu(owner, rec, rec.name) end
     return
   end
-  local officer = C:IAmOfficer()
+  local officer = C:IAmOfficer() and not ev.auto
   MenuUtil.CreateContextMenu(owner, function(_, root)
     root:CreateTitle(nameOf(s))
     if officer then
@@ -1118,7 +1118,7 @@ local hideLoot
 local function fillGroups(ev)
   if hideLoot then hideLoot() end
   local d = page.detail
-  local officer = C:IAmOfficer()
+  local officer = C:IAmOfficer() and not ev.auto
   local width = d.scroll:GetWidth()
   if not width or width < 100 then width = 560 end
   d.child:SetWidth(width)
@@ -1186,7 +1186,9 @@ local function fillGroups(ev)
     for _, t in ipairs(c.pnames or {}) do t:Hide() end
     if c.players then c.players:Hide() end
     c.title:SetText(sec.name ~= "" and sec.name or "Groups")
-    if sec.isTeam then
+    if sec.isTeam and ev.auto then
+      c.sub:SetText(n .. " players  ·  groups as they were in the raid")
+    elseif sec.isTeam then
       local r = { T = 0, H = 0, M = 0, R = 0 }
       for _, zd in ipairs(sec.zones) do
         for _, sl in ipairs(zd.slots) do if r[sl.role] then r[sl.role] = r[sl.role] + 1 end end
@@ -1203,7 +1205,7 @@ local function fillGroups(ev)
 
     -- who leads, tanks and heals in this team
     local showRoles = false
-    if sec.isTeam then
+    if sec.isTeam and not ev.auto then
       local rl, tanks, heals = teamRoles(ev, sec.name)
       showRoles = officer or #rl + #tanks + #heals > 0
       if showRoles then
@@ -2167,14 +2169,21 @@ function C:RefreshCalendarPage()
     for _, night in pairs(C:EventLoot(ev.id)) do n = n + #night.items end
     d.counts:SetText(#ev.players .. " players  ·  " .. n .. " items")
     d.missing:Hide()
-    state.view[ev.id] = "loot"
     for _, b in ipairs(teamTabs) do b:Hide() end
     d.scroll:SetPoint("TOPLEFT", 10, -120)
     makeViewButtons(d)
-    for _, b in ipairs(d.views) do b:Hide() end
-    for _, b in ipairs(d.lootQ) do UI.SetActive(b, b.q == state.lootQ) b:Show() end
+    -- groups from Charter's own record of the raid, when there is one
+    local hasGroups = #ev.slots > 0
+    local view = hasGroups and (state.view[ev.id] or "loot") or "loot"
+    state.view[ev.id] = view
+    d.views[1].text:SetText("Groups")
+    d.views[2].text:SetText("Loot" .. (n > 0 and (MUTED .. "  " .. n .. "|r") or ""))
+    d.views[2]:SetWidth(math.ceil(d.views[2].text:GetStringWidth()) + 26)
+    d.views[1].tip = "The raid's groups as they were (recorded by Charter during the raid)."
+    for _, b in ipairs(d.views) do UI.SetActive(b, b.key == view) b:SetShown(hasGroups) end
+    for _, b in ipairs(d.lootQ) do UI.SetActive(b, b.q == state.lootQ) b:SetShown(view == "loot") end
     d.discord:SetScript("OnClick", function() C:ShowRaidPoster(ev, false) end)
-    fillLoot(ev)
+    if view == "loot" then fillLoot(ev) else fillGroups(ev) end
     return
   end
   d.when:SetText(C.EventWhen(ev.t, true) .. " (your time)"
@@ -2306,6 +2315,7 @@ function C:RefreshCalendarPage()
   d.views[2].text:SetText("Loot" .. (nLoot > 0 and (MUTED .. "  " .. nLoot .. "|r") or ""))
   d.views[2]:SetWidth(math.ceil(d.views[2].text:GetStringWidth()) + 26)
   d.views[2].tip = "What dropped and who won it, from Baton (anyone in the raid running Baton and Charter shares it)."
+  d.views[1].tip = nil
   for _, b in ipairs(d.views) do UI.SetActive(b, b.key == view) b:SetShown(not ev.auto) end
   for _, b in ipairs(d.lootQ) do UI.SetActive(b, b.q == state.lootQ) b:SetShown(view == "loot") end
   if view == "loot" then fillLoot(ev) else fillGroups(ev) end

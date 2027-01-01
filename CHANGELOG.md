@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.15
+
+- Raids made from loot now have groups: during a raid, Charter notes who is in which group (and the raid leader and main tank), and the raid gets the same Groups / Loot switch as an imported raid, with Group 1 to 8 laid out the same way (view only). The groups are shared with the guild along with the loot, so other teams' groups show too. This starts with raids from now on; earlier ones only have their player list.
+
 ## 0.3.14
 
 - Raid loot without importing: when Baton records a raid that isn't in the Raid Calendar, Charter adds it by itself, named after the dungeon (e.g. "Hyjal Summit, Fri 26 Dec 22:09") and marked "from loot". It opens on its loot and lists who was in the raid, and Export works as usual. These raids are shared with the guild like the rest of the loot, only by someone who was in them (or an officer), and are kept for 14 days.
